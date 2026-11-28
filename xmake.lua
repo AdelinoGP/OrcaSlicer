@@ -46,7 +46,7 @@ add_moduledirs("xmake/modules")
 local version_inc = {
     SLIC3R_APP_NAME      = "OrcaSlicer",
     SLIC3R_APP_KEY       = "OrcaSlicer",
-    SLIC3R_VERSION       = "02.06.00.51",
+    SLIC3R_VERSION       = "02.08.01.55",
     ["SoftFever_VERSION"] = "2.5.0-pnp",
     BBL_INTERNAL_TESTING = "0"
 }
@@ -345,7 +345,7 @@ rule("version_guard")
         local expected = {
             SLIC3R_APP_NAME      = "OrcaSlicer",
             SLIC3R_APP_KEY       = "OrcaSlicer",
-            SLIC3R_VERSION       = "02.06.00.51",
+            SLIC3R_VERSION       = "02.08.01.55",
             SoftFever_VERSION    = "2.5.0-pnp",
             BBL_INTERNAL_TESTING = "0"
         }
