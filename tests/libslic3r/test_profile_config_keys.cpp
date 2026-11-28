@@ -63,17 +63,15 @@ const std::set<std::string>& preset_metadata_keys()
     return keys;
 }
 
-// Upstream keys deliberately not ported yet. gcode_remap_x/y/z are added by
-// upstream's add_belt_remap() helper (so the literal `this->add` scan in ticket
-// 03 missed them) and are referenced by the three belt machine presets. They
-// belong to the belt family ticket 10 ports; until then the loader drops them
-// exactly as it did before the sync. Listed separately from vendor leftovers so
-// the "nobody declares this" comment on that list stays true.
+// Upstream keys deliberately not ported yet. Ticket 10 ported the belt family's
+// gcode_remap_x/y/z (upstream's add_belt_remap() helper, which the literal
+// `this->add` scan in ticket 03 missed), so this list is currently empty. It
+// stays as the named home for the next key that is referenced by a shipped
+// preset but whose defining family has not been ported yet, so "no new unknown
+// key" and "no half-wired key" keep distinct failure messages.
 const std::set<std::string>& deferred_upstream_keys()
 {
-    static const std::set<std::string> keys = {
-        "gcode_remap_x", "gcode_remap_y", "gcode_remap_z",
-    };
+    static const std::set<std::string> keys = {};
     return keys;
 }
 

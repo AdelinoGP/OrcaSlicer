@@ -249,6 +249,13 @@ enum class BeltRotationAxis
     Z    = 3,
 };
 
+enum class RemapAxis
+{
+    PosX = 0, PosY = 1, PosZ = 2,
+    NegX = 3, NegY = 4, NegZ = 5,
+    RevX = 6, RevY = 7, RevZ = 8,  // Reversed: max - pos
+};
+
 enum SupportMaterialPattern {
     smpDefault,
     smpRectilinear, smpRectilinearGrid, smpHoneycomb,
@@ -685,6 +692,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ToolChangeOrderingType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PowerLossRecoveryMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SurfaceFillOrder)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BeltRotationAxis)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RemapAxis)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ImexToolLayout)
 
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
@@ -1844,6 +1852,11 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     // transform (shear + scale, derived from the tilt angle).
     ((ConfigOptionEnum<BeltRotationAxis>, belt_slice_rotation))
     ((ConfigOptionFloat,                  belt_slice_rotation_angle))
+    // G-code axis remap with sign, applied after slicing during G-code
+    // generation and before the machine-frame shear/scale.
+    ((ConfigOptionEnum<RemapAxis>,        gcode_remap_x))
+    ((ConfigOptionEnum<RemapAxis>,        gcode_remap_y))
+    ((ConfigOptionEnum<RemapAxis>,        gcode_remap_z))
 
     //BBS
     ((ConfigOptionInts,               additional_cooling_fan_speed))

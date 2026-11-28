@@ -5289,6 +5289,19 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("extruder_clearance_height_to_rod", "printer_basic_information_extruder_clearance#height-to-rod");
         optgroup->append_single_option_line("extruder_clearance_height_to_lid", "printer_basic_information_extruder_clearance#height-to-lid");
 
+        // Belt printer (UpstreamSyncMap ticket 10): the controls whose effect
+        // pnp_cli now implements (P2.1-P2.4). Deferred keys (belt support
+        // floor, belt purge tower, frame-tilt decouple) stay out of v1.
+        auto belt_og = page->new_optgroup(L("Belt printer"), L"param_advanced");
+        belt_og->append_single_option_line("belt_printer", "printer_basic_information_belt_printer#enable-belt-printing");
+        belt_og->append_single_option_line("belt_printer_infinite_y", "printer_basic_information_belt_printer#infinite-y-axis");
+        belt_og->append_single_option_line("belt_slice_rotation_angle", "printer_basic_information_belt_printer#tilt-angle");
+        belt_og->append_single_option_line("belt_slice_rotation", "printer_basic_information_belt_printer#tilt-axis");
+        auto mf = page->new_optgroup(L("Machine frame transforms"), L"param_advanced");
+        mf->append_single_option_line("gcode_remap_x", "printer_basic_information_machine_frame_transforms#g-code-axis-remap");
+        mf->append_single_option_line("gcode_remap_y", "printer_basic_information_machine_frame_transforms#g-code-axis-remap");
+        mf->append_single_option_line("gcode_remap_z", "printer_basic_information_machine_frame_transforms#g-code-axis-remap");
+
         optgroup = page->new_optgroup(L("Adaptive bed mesh"), "param_adaptive_mesh");
         optgroup->append_single_option_line("bed_mesh_min", "printer_basic_information_adaptive_bed_mesh#bed-mesh");
         optgroup->append_single_option_line("bed_mesh_max", "printer_basic_information_adaptive_bed_mesh#bed-mesh");
@@ -6258,6 +6271,22 @@ void TabPrinter::toggle_options()
         // The cooling filter and air filtration are alternative accessories: show only the one the printer supports.
         toggle_line("support_air_filtration", !m_config->opt_bool("support_cooling_filter"));
         toggle_line("cooling_filter_enabled", m_config->opt_bool("support_cooling_filter"));
+
+        // Belt printer (UpstreamSyncMap ticket 10): show belt-specific settings
+        // only when belt_printer is enabled. The tilt is derived from the belt
+        // angle on belt printers, so keep it read-only there. (Upstream's
+        // toggle_* reason strings need a 4-argument form this fork lacks.)
+        bool is_belt = m_config->opt_bool("belt_printer");
+        toggle_option("build_plate_tilt_x", !is_belt, -1);
+        toggle_line("belt_printer_infinite_y", is_belt, -1);
+        toggle_line("belt_slice_rotation_angle", is_belt, -1);
+        toggle_line("belt_slice_rotation", is_belt, -1);
+        for (auto el : {"gcode_remap_x", "gcode_remap_y", "gcode_remap_z"})
+            toggle_line(el, is_belt, -1);
+        // Rotation is the only mesh-side belt transform. Gray out its angle
+        // when no rotation axis is selected.
+        auto rot_axis = m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation")->value;
+        toggle_option("belt_slice_rotation_angle", is_belt && rot_axis != BeltRotationAxis::None, -1);
     }
     
 

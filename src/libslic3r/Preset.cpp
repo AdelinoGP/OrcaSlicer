@@ -1420,6 +1420,7 @@ static std::vector<std::string> s_Preset_printer_options {
     "nozzle_height", "master_extruder_id",
     // UpstreamSyncMap ticket 03: printer keys carried by the synced machine profiles.
     "build_plate_tilt_x", "belt_printer", "belt_printer_infinite_y", "belt_slice_rotation", "belt_slice_rotation_angle",
+    "gcode_remap_x", "gcode_remap_y", "gcode_remap_z",
     "is_imex", "imex_gantry_count", "imex_tools_per_gantry", "imex_tool_layout", "imex_nozzle_clearance_x",
     "imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes",
     "default_print_profile", "inherits",

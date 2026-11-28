@@ -368,6 +368,20 @@ static t_config_enum_values s_keys_map_BeltRotationAxis {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(BeltRotationAxis)
 
+// Belt: which slicing axis maps to each machine axis in G-code output.
+static t_config_enum_values s_keys_map_RemapAxis {
+    { "pos_x", int(RemapAxis::PosX) },
+    { "pos_y", int(RemapAxis::PosY) },
+    { "pos_z", int(RemapAxis::PosZ) },
+    { "neg_x", int(RemapAxis::NegX) },
+    { "neg_y", int(RemapAxis::NegY) },
+    { "neg_z", int(RemapAxis::NegZ) },
+    { "rev_x", int(RemapAxis::RevX) },
+    { "rev_y", int(RemapAxis::RevY) },
+    { "rev_z", int(RemapAxis::RevZ) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(RemapAxis)
+
 //BBS
 static t_config_enum_values s_keys_map_PrintSequence {
     { "by layer",     int(PrintSequence::ByLayer) },
@@ -7145,6 +7159,30 @@ void PrintConfigDef::init_fff_params()
     def->max = 180.;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(45.));
+
+    // G-code axis remap with sign. Each field is its own row in the settings tab. The
+    // labels and tooltips are literals in L() so they are extracted for translation.
+    auto add_belt_remap = [this](const char *key, const std::string &label, const std::string &tooltip,
+                                    RemapAxis default_axis, ConfigOptionMode mode) {
+          auto def = this->add(key, coEnum);
+          def->label = label;
+          def->category = L("Printable space");
+          def->tooltip = tooltip;
+          def->enum_keys_map = &ConfigOptionEnum<RemapAxis>::get_enum_values();
+          def->enum_values  = {"pos_x", "pos_y", "pos_z", "neg_x", "neg_y", "neg_z", "rev_x", "rev_y", "rev_z"};
+          def->enum_labels  = {L("+X"), L("+Y"), L("+Z"), L("-X"), L("-Y"), L("-Z"), L("Rev X"), L("Rev Y"), L("Rev Z")};
+          def->mode = mode;  // Visibility may also be gated by toggle_line in Tab.cpp
+          def->set_default_value(new ConfigOptionEnum<RemapAxis>(default_axis));
+      };
+    add_belt_remap("gcode_remap_x", L("G-code remap X"),
+                     L("Which slicing axis maps to machine X in G-code output. Applied AFTER slicing, during G-code generation."),
+                     RemapAxis::PosX, comDevelop);
+    add_belt_remap("gcode_remap_y", L("G-code remap Y"),
+                     L("Which slicing axis maps to machine Y in G-code output. Applied AFTER slicing, during G-code generation."),
+                     RemapAxis::PosY, comDevelop);
+    add_belt_remap("gcode_remap_z", L("G-code remap Z"),
+                     L("Which slicing axis maps to machine Z in G-code output. Applied AFTER slicing, during G-code generation."),
+                     RemapAxis::PosZ, comDevelop);
 
     def = this->add("tree_support_branch_angle", coFloat);
     def->label = L("Tree support branch angle");
