@@ -1,0 +1,17 @@
+[info]	2026-11-27 22:54:00.862735[Thread 0x00006708]:[install_plugin] config_version was empty, using latest: 02.08.01
+[info]	2026-11-27 22:54:00.884303[Thread 0x00006708]:[install_plugin] success
+[info]	2026-11-27 22:54:00.884303[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: starting hot reload
+[info]	2026-11-27 22:54:00.901842[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: stopping sync thread before unload
+[info]	2026-11-27 22:54:00.901842[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: Phase 1 - clearing callbacks
+[info]	2026-11-27 22:54:00.901842[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: Phase 2 - draining callbacks
+[info]	2026-11-27 22:54:01.151894[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: Phase 3 - stopping operations
+[info]	2026-11-27 22:54:01.151894[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: discovery_stopped=false, disconnect_result=-1
+[info]	2026-11-27 22:54:01.151894[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: Phase 4 - waiting for idle
+[info]	2026-11-27 22:54:01.276795[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: Phase 6 - destroying agent
+[info]	2026-11-27 22:54:01.276795[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: calling restart_networking
+[info]	2026-11-27 22:54:02.836233[Thread 0x00005ff8]:BBLNetworkPlugin::initialize: legacy_mode=false, library=D:/tmp/walk/datadir\plugins\bambu_networking_02.08.01.dll, version=02.08.01.60, send_messa
+[info]	2026-11-27 22:54:02.836233[Thread 0x00005ff8]:check_networking_version: network_ver=02.08.01.60, expected=02.08.01
+[info]	2026-11-27 22:54:03.268836[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: restart_networking returned
+[info]	2026-11-27 22:54:03.268836[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: after restart_networking, is_user_login = false, m_agent = valid, version = 02.08.01.60
+[info]	2026-11-27 22:54:03.270837[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: reset monitor panel
+[info]	2026-11-27 22:54:03.270837[Thread 0x00005ff8]:Slic3r::GUI::GUI_App::hot_reload_network_plugin: hot reload successful

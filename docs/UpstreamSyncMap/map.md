@@ -126,14 +126,21 @@ The docs are honest about behaviour changes, not just fixes:
   consumes them. Unmapped options are tinted amber per BootstrapMap 013's reopening; whether these
   keys render tinted cannot be verified until tickets 09/10 add their controls, and stock filament
   presets may begin warning once the keys are mapped.
+- Bambu printers now use the **02.08.01 network plug-in** series. A fresh install downloads it,
+  and it hot-reloads without a restart. The Device tab, AMS mapping, send checks and print
+  options follow upstream's July resync (`edab1c0dc1`). Projects saved by this build carry
+  `02.08.01.55`, so an older fork build will see them as coming from a newer version.
 - A 23rd UI language appears: **Basque (Euskara)**, listed in Preferences → Language. It arrives
   with the upstream catalog snapshot and upstream's own opt-in (`f894d08881`).
 
 ## Build and packaging consequences
 
-- **No app version bump.** `version.inc` stays `2.5.0-pnp` / `02.06.00.51`, and its mirror
-  `version_inc` in `xmake.lua:46` stays in step, so `version_guard` (`xmake.lua:343`) keeps
-  passing. The 72 vendor `version` fields ticket 03 bumps are **profile-data** versions, not app
+- **No app version bump; one plug-in compatibility bump.** `SoftFever_VERSION` stays
+  `2.5.0-pnp`. [Ticket 13](tickets/13-devicecore.md) moved `SLIC3R_VERSION`
+  `02.06.00.51` → `02.08.01.55` with upstream PR #14837, because that value keys the Bambu
+  network plug-in download (user decision, 2026-11-27). The `version_inc` mirror and
+  `version_guard` in `xmake.lua` moved in step. The same value stamps 3MF/preset metadata
+  and drives the "newer version" check (see the ticket). The 72 vendor `version` fields ticket 03 bumps are **profile-data** versions, not app
   versions — but ticket 03 must still check how `PresetUpdater::sync_printer_config` behaves when
   a 2.8-era vendor profile lands under a 2.6 app number.
 - **Submodule drift.** Tickets 09, 10 and 11 may edit `pinch_n_print_cli/` under the ticket 12
@@ -150,7 +157,7 @@ The docs are honest about behaviour changes, not just fixes:
 
 - **Six PRs, not one.** Every ticket is assigned:
   - **A — profiles:** ticket 03.
-  - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13. One PR because each is a small,
+  - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15. One PR because each is a small,
     independently revertable commit; the translation snapshot rides along as its own commit.
   - **C — CAD:** ticket 14, because +45,608 lines needs its own review.
   - **D / E / F — IMEX, belt, plugins:** tickets 09, 10, 11. Each is a feature with a backend
@@ -177,8 +184,9 @@ The docs are honest about behaviour changes, not just fixes:
 | 10 | [Belt printers](tickets/10-belt-printers.md) | — | 54 |
 | 11 | [Plugin host](tickets/11-plugin-host.md) | — | 168 |
 | 12 | [PNP prerequisites for ported features](tickets/12-pnp-prerequisites.md) | — | — |
-| 13 | [DeviceCore / printer agent](tickets/13-devicecore.md) | — | 110 |
+| 13 | [DeviceCore / printer agent](tickets/13-devicecore.md) | — | 1 PR (52) |
 | 14 | [Design / CAD](tickets/14-design-cad.md) | — | 265 |
+| 15 | [DeviceCore follow-ups — agent isolation and later device fixes](tickets/15-devicecore-follow-ups.md) | 13 | 18 |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -274,9 +282,25 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   leaves unknown keys alone (`PnpConfigTranslator.cpp:1091`), and `plate_metadata` is parsed but
   not stamped (`docs/02_ir_schemas.md:446`); the live schema (1.3.0) has none of the new keys.
 
+- [DeviceCore / printer agent](tickets/13-devicecore.md): upstream PR #14837 (`edab1c0dc1`, the
+  02.08.01 plug-in plus the Bambu device resync) landed whole as `e2dc72c976`. It 3-way applied
+  with no markers, and its only fork edit is a `PnpSlicingProcess.hpp` include swap.
+  `SLIC3R_VERSION` → `02.08.01.55` by user decision. 7/7 green. The clean-profile walkthrough
+  downloaded and hot-reloaded plug-in 02.08.01.60 and rendered the Device tab; no hardware or
+  stub was used. Of the other 49 DeviceCore-path commits: 4 go to ticket 11, 17 to new ticket
+  15, 21 are rejected as no-behaviour sweeps, 6 are deferred as non-device GUI changes, and 1
+  had already landed. Found on the way: a bare `xmake -j2` is a
+  no-op on Windows, and the build-tree `resources/` copy never refreshes.
+
 ## Out of scope
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries
   `Auxiliaries/` — reproduced on the portable package built before [ticket 02](tickets/02-security-hand-ports.md#gaps),
   so pre-existing and not an upstream pick. It blocks the accessory-open click-through but not the
   sync; a fork-local bug effort if wanted.
+- Two build-harness defects found by [ticket 13](tickets/13-devicecore.md#verification). First, a
+  bare `xmake -j2` reports "build ok" without compiling on Windows: the root-scope
+  `set_default("OrcaSlicer_app_gui")` at `xmake.lua:62` selects nothing, so build
+  `OrcaSlicer_app_gui` by name. Second, `after_build` copies `resources/` into the build tree
+  only when it is absent, so the copy goes stale. Neither is an upstream pick; both are
+  fork-local build fixes for a separate effort.

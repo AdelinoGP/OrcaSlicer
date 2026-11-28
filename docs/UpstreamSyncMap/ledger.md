@@ -202,7 +202,7 @@ which is now shipped here too, so both sides carry the same 23.
 | IMEX / iXex | 45 | +3,528, 12 paths | `pnp_cli` must execute modes and toolchanges; 8 keys are preset-referenced, upstream defines 14 `imex_*`/`is_imex` keys. Ticket 12 adds the per-plate `imex_parallel_mode`/`imex_head_filament_map` transport and identity mapping only | 09 |
 | Belt printers | 54 | +2,625, 17 files | `pnp_cli` belt kinematics and back-transform; 5 keys preset-referenced, upstream defines 11 belt/tilt keys (plus two SLA tilt times that rule 3 bars). Ticket 12's pnp side adds `gcode_remap_x/y/z` (all three profiles), `printable_height` (the `rev_*` offset) and `printer_extruder_id` (two of three); pnp declares none of them today | 10 |
 | Plugin host | 168 | +23,083, 57 files | **P3.1 chose Wasm-only: no Python/pybind11.** A plugin is an external module at `PostPass::GCodePostProcess`; pages are manifest-declared HTML assets behind a read-only `page-data` bridge. `slicingPipeline` is replaced, not ported | 11 |
-| DeviceCore / printer agent | 110 | +6,931/−1,409, 94 files | none. The fork already ships **56** `GUI/DeviceCore` files and diverges from base on only **3** | 13 |
+| DeviceCore / printer agent — PR #14837 (`edab1c0dc1`) | 52 | 342 paths; `src` 129 files, +9,047/−2,344 | none from pnp. Brings the Bambu plug-in 02.08.01 series and `SLIC3R_VERSION` `02.08.01.55`. **Landed `e2dc72c976`**; the other 49 DeviceCore-path commits are dispositioned below | 13 |
 | Design / CAD | 265 on CAD paths (~299 in the wider Design series) | +45,608, 35 files | none; needs SLVS built here (Conan recipe first, else `deps_src/`) | 14 |
 
 Ticket 12's prerequisite specification is
@@ -222,9 +222,33 @@ profile half (`git diff 808dd7dff8 HEAD -- resources/profiles/UltiMaker` is empt
 verified against a local stub up to the connection/auth/API-key paths; the upload POST is a gap
 recorded in the ticket, because the GUI's Print action never reached the send dialog.
 
+Ticket 13 landed as `e2dc72c976`: PR #14837's merge diff (`edab1c0dc1^1..edab1c0dc1`), taken
+whole. Source verdict: **CLEAN**. `git apply --3way` over `src`, `tests`, `version.inc` and
+`resources/{hms,images,printers}` (342 paths) left no conflict markers. The survey's "110
+commits" assumed a per-commit replay, but the July DeviceCore commits depend on the PR's
+non-DeviceCore commits, so a per-commit replay conflicts at the first pick. Fork-side edit: one
+include swap in `SelectMachine.cpp` (`BackgroundSlicingProcess.hpp` → `PnpSlicingProcess.hpp`).
+Dropped: CMake hunks, and the two `src/slic3r/plugin/**` capability headers. **Version:**
+`SLIC3R_VERSION` → `02.08.01.55` (`version.inc` + `xmake.lua` mirror), by user decision; it is
+the Bambu plug-in compatibility number, while the app version stays `2.5.0-pnp`. Tests:
+`test_dev_mapping.cpp` and `test_network_versions.cpp` are taken whole (globbed), and
+`test_bambu_networking.cpp` is updated.
+
+The 49 non-merge DeviceCore/DeviceTab-path commits outside the PR:
+
+| Disposition | SHAs |
+|---|---|
+| Ticket 11 (need the plugin host) | `ecddf3d18f`, `dfd3444ae7`, `ff96cce7c3`, `a5413efc37` |
+| Ticket 15 (agent isolation) | `1534268183`, `159e577543`, `38f5c84e7f`, `aae83220f1`, `e9d421050e`, `4aa0e1d60b` |
+| Ticket 15 (later device fixes) | `176bb6062f`, `a5be8075e9`, `b86501cd3c`, `96d7742974`, `a8a597c6d5`, `188782518d`, `de3af0b7de`, `913c622574`, `a5210459ee`, `b6ca378b23`, `f7f0c82abb` (plus `8d528b2a8f` from the deferred list) |
+| Already landed | `27cafaa06c` (ticket 06, `c30bb752f2`) |
+| Deferred, not DeviceCore features | `66b300987b` lazy-loaded panels, `71bb400e46` multi-variant, `63044b7661` layout inspector, `d6cb667b89` localization refactor, `eb5b9a77b9` string improvements, `23bd320076` two bugs + warnings |
+| Rejected, no behaviour change | Header/include/warning sweeps: `1a5f91d727`, `84657ff11e`, `4895bc03b4`, `73d32d4791`, `23546e71ce`, `6639a32b0c`, `6cd5feed79`, `30902561c0`, `9cb9f9694f`, `59acdedd06`, `e7ca4fb87e`, `d127db4d99`, `f18eb21b82`, `0f5891f25d`, `eebc82cc95`, `0b6bbd85bd`, `fcf6f0a3a5`, `36740ffdd8`, `1e4b48c548`, `524fd5e9c0`; plus `e821665e4b` (Claude PO tool) |
+
 ## Deferred — named, not applicability-checked, no ticket
 
-`176bb6062f` LAN-printer startup crash · `8d528b2a8f` Device-tab printer switch ·
+(`176bb6062f` and `8d528b2a8f` moved to ticket 15.)
+
 `42009cf385` Flatpak thumbnail crash (`GLCanvas3D`) · `87a5d20d4c` GTK startup crash (`Tab.cpp`) ·
 `91db25f2cf` Measure-tool crash (133+/140− rewrite) · `24cf1c6bcc` user-printer parent preset
 crash · `16efd3458b` 3MF backup lock · `808dd7dff8` OBJ import with decimal comma (macOS) ·

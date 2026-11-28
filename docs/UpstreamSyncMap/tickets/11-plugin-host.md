@@ -78,3 +78,19 @@ plugin surface *is*, on top of pnp's module system, and take from upstream only 
 
 P3.1 answered, the surviving subset ported, the Wasm step demonstrated inside a real slice, and
 the dropped capabilities listed in the ledger with reasons.
+
+## Handed over from ticket 13
+
+[Ticket 13](13-devicecore.md#remainder) left four DeviceCore-path commits here, because they need
+the plugin host to exist. Each touches `src/slic3r/plugin/**`, `LifecycleEvents.hpp` or
+`CloudProvider.hpp`, and none of those exists in the fork:
+
+| SHA | What | Plugin-host coupling |
+|---|---|---|
+| `ecddf3d18f` | Python Plugins | 95 of 183 files are plugin/Python paths. Superseded by P3.1 (Wasm-only) |
+| `dfd3444ae7` | Lifecycle events API for plugins | Adds `libslic3r/LifecycleEvents.hpp`, which `DevManager.cpp` and `DeviceManager.cpp` include at head |
+| `ff96cce7c3` | Lifecycle contract for printer connection | Follows on from `dfd3444ae7` |
+| `a5413efc37` | Printer-agent infrastructure for non-Bambu agents | 95 files; 19 agent files, plus `PluginManager` / `PrinterAgentPluginCapability` in `NetworkAgentFactory.cpp` |
+
+If the Wasm host does not adopt lifecycle events, record these four as rejected (substrate absent)
+when this ticket closes.
