@@ -337,6 +337,8 @@ public:
     void load_gcode(const wxString& filename);
     void reload_gcode_from_disk();
     void reload_print();
+    // Belt printers (ticket 10): re-convert the preview after the designed/raw toggle.
+    void refresh_belt_view();
 
     // SoftFever
     void calib_pa(const Calib_Params& params);

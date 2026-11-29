@@ -163,6 +163,7 @@ void GLGizmoFdmSupports::render_painter_gizmo()
             shader->set_uniform("volume_world_matrix", Transform3d::Identity());
             shader->set_uniform("slope.actived", false);
             shader->set_uniform("slope.normal_z", 0.f);
+            shader->set_uniform("slope.up_direction", Vec3f(Vec3f::UnitZ()));
             const Matrix3f identity3 = Matrix3f::Identity();
             shader->set_uniform("slope.volume_world_normal_matrix", identity3);
             shader->set_uniform("z_range", clp_data.z_range);

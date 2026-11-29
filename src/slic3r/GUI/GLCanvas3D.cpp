@@ -2799,7 +2799,13 @@ void GLCanvas3D::reload_scene(bool refresh_immediately, bool force_full_scene_re
             need_wipe_tower |= dynamic_cast<const ConfigOptionBool*>(dconfig.option("enable_wrapping_detection"))->value;
         }
 
-        if (wt && (need_wipe_tower || filaments_count > 1) && !wxGetApp().plater()->only_gcode_mode() && !wxGetApp().plater()->is_gcode_3mf()) {
+        // Belt printers replace the classic wipe tower with the belt purge prism (a
+        // real model object, ticket 10), so never draw the tower widget there.
+        bool is_belt_printer = false;
+        if (const auto *belt_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionBool>("belt_printer"))
+            is_belt_printer = belt_opt->value;
+
+        if (wt && !is_belt_printer && (need_wipe_tower || filaments_count > 1) && !wxGetApp().plater()->only_gcode_mode() && !wxGetApp().plater()->is_gcode_3mf()) {
             for (int plate_id = 0; plate_id < n_plates; plate_id++) {
                 // If print ByObject and there is only one object in the plate, the wipe tower is allowed to be generated.
                 PartPlate* part_plate = ppl.get_plate(plate_id);
@@ -3443,8 +3449,20 @@ void GLCanvas3D::on_char(wxKeyEvent& evt)
                     post_event(SimpleEvent(EVT_GLCANVAS_ARRANGE));
                 break;
             }
-        //case 'B':
-        //case 'b': { zoom_to_bed(); break; }
+        case 'B':
+        case 'b': {
+            // Belt printers (ticket 10): toggle the designed / raw machine-frame
+            // G-code preview. The back-transform is baked into the toolpaths at
+            // load time, so the preview is re-converted.
+            if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.is_belt_view()) {
+                m_gcode_viewer.toggle_belt_show_designed();
+                if (Plater *plater = wxGetApp().plater())
+                    plater->refresh_belt_view();
+                m_dirty = true;
+            } else
+                evt.Skip();
+            break;
+        }
         case 'C':
         case 'c': { wxGetApp().toggle_show_gcode_window(); m_dirty = true; request_extra_frame(); break; }
         //case 'G':
@@ -9599,6 +9617,21 @@ void GLCanvas3D::_render_canvas_toolbar()
             p->are_view3D_labels_shown(),
             [this, p]{p->show_view3D_labels(!p->are_view3D_labels_shown());}
         );
+
+        // Belt printers, G-code preview only (ticket 10): show the raw machine-frame
+        // G-code instead of the designed (bed-frame) view. The reload is deferred
+        // (CallAfter) so the preview is not rebuilt mid-render. Shortcut: B.
+        if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.is_belt_view()) {
+            ImGui::Separator();
+            create_menu_item( _utf8(L("Show raw G-code (belt only)")),
+                true,
+                !m_gcode_viewer.is_belt_show_designed(),
+                [this, p]{
+                    m_gcode_viewer.toggle_belt_show_designed();
+                    p->CallAfter([p]{ p->refresh_belt_view(); });
+                }
+            );
+        }
 
         ImGui::PopItemFlag();
         ImGui::EndPopup();

@@ -109,6 +109,9 @@ private:
     // temporary texture shown until the main texture has still no levels compressed
     //GLTexture m_temp_texture;
     GLModel m_model;
+    // Line along the tilted "up" direction, drawn when build_plate_tilt_{x,y} is set.
+    GLModel m_gravity_arrow;
+    float   m_gravity_arrow_length{ 0.f };
     Vec3d m_model_offset{ Vec3d::Zero() };
     Axes m_axes;
 
@@ -172,6 +175,7 @@ private:
     void render_internal(GLCanvas3D& canvas, const Transform3d& view_matrix, const Transform3d& projection_matrix, bool bottom, float scale_factor,
         bool show_axes);
     void render_axes();
+    void render_gravity_arrow(const Transform3d& view_matrix, const Transform3d& projection_matrix);
     void render_system(GLCanvas3D& canvas, const Transform3d& view_matrix, const Transform3d& projection_matrix, bool bottom);
     //void render_texture(bool bottom, GLCanvas3D& canvas);
     void render_model(const Transform3d& view_matrix, const Transform3d& projection_matrix);

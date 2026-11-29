@@ -41,6 +41,8 @@ struct SlopeDetection
     bool actived;
     float normal_z;
     mat3 volume_world_normal_matrix;
+    // Unit "up" in world space: +Z, or tilted with the build plate (ticket 10).
+    vec3 up_direction;
 };
 
 uniform vec4 uniform_color;

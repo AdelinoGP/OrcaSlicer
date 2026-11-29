@@ -290,6 +290,13 @@ class Print;
         PrintEstimatedStatistics print_statistics;
         std::vector<CustomGCode::Item> custom_gcode_per_print_z;
         bool spiral_vase_mode;
+        // Belt printer (ticket 10): physical tilt magnitude (deg) parsed from the
+        // belt header comment; enables the preview's belt (designed/raw) view.
+        float belt_tilt_angle{ 0.f };
+        // Belt printer: machine-Z origin offset (mm) left in m_origin[Z] by G92 Z
+        // resets in the start G-code. Move positions are stored as gcode Z plus
+        // this, so the designed view subtracts it to recover the belt coordinate.
+        float belt_z_origin{ 0.f };
         //BBS
         std::vector<SliceWarning> warnings;
         int nozzle_hrc;
@@ -343,6 +350,8 @@ class Print;
             print_statistics = other.print_statistics;
             custom_gcode_per_print_z = other.custom_gcode_per_print_z;
             spiral_vase_mode = other.spiral_vase_mode;
+            belt_tilt_angle = other.belt_tilt_angle;
+            belt_z_origin = other.belt_z_origin;
             warnings = other.warnings;
             bed_type = other.bed_type;
             gcode_check_result = other.gcode_check_result;
@@ -1161,6 +1170,12 @@ class Print;
         OptionsZCorrector m_options_z_corrector;
         size_t m_last_default_color_id;
         bool m_detect_layer_based_on_tag {false};
+        // Belt printer (ticket 10): set from the config's belt_printer. The layer
+        // Z the over-height checks read is belt travel on a belt, not a height.
+        bool m_belt_printer{ false };
+        // Inside the CONFIG_BLOCK: the belt header keys repeat there for every
+        // printer, so only the header copy outside it enables the belt view.
+        bool m_in_config_block{ false };
         int m_seams_count;
         bool m_measure_g29_time {false};
         bool m_single_extruder_multi_material;

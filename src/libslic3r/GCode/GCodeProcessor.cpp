@@ -2538,6 +2538,8 @@ void GCodeProcessorResult::reset() {
     filament_costs = std::vector<float>(MIN_EXTRUDERS_COUNT, DEFAULT_FILAMENT_COST);
     custom_gcode_per_print_z = std::vector<CustomGCode::Item>();
     spiral_vase_mode = false;
+    belt_tilt_angle = 0.f;
+    belt_z_origin   = 0.f;
     layer_filaments.clear();
     filament_change_sequence.clear();
     nozzle_change_sequence.clear();
@@ -3033,6 +3035,7 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
         m_first_layer_height = std::abs(initial_layer_print_height->value);
 
     m_result.printable_height = config.printable_height;
+    m_belt_printer = config.belt_printer.value;
 
     auto filament_maps = config.option<ConfigOptionInts>("filament_map");
     if (filament_maps != nullptr) {
@@ -3063,6 +3066,10 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
 void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
 {
     m_parser.apply_config(config);
+
+    // Belt printer (ticket 10): the file's own CONFIG_BLOCK says whether it is belt G-code.
+    if (const auto *belt = config.option<ConfigOptionBool>("belt_printer"); belt != nullptr)
+        m_belt_printer = belt->value;
 
     //BBS
     const ConfigOptionFloatsNullable* nozzle_volume = config.option<ConfigOptionFloatsNullable>("nozzle_volume");
@@ -3546,6 +3553,8 @@ void GCodeProcessor::reset()
     m_zero_layer_height = 0.0f;
     m_first_layer_height = 0.0f;
     m_processing_start_custom_gcode = false;
+    m_belt_printer = false;
+    m_in_config_block = false;
     m_g1_line_id = 0;
     m_layer_id = 0;
     m_cp_color.reset();
@@ -4148,6 +4157,33 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
     // ; Z_HEIGHT:
     if (boost::starts_with(comment, " Z_HEIGHT:")) {
         m_print_z = get_z_height(comment);
+        return;
+    }
+
+    // ;Z: -- the layer Z tag pnp writes. Only read on a belt printer, where the
+    // preview labels its layers with it (machine Z is belt travel there); elsewhere
+    // print_z stays unset, as it always was (ticket 10).
+    if (m_belt_printer && boost::starts_with(comment, "Z:")) {
+        m_print_z = get_z_height(comment);
+        return;
+    }
+
+    if (boost::starts_with(comment, " CONFIG_BLOCK_START")) {
+        m_in_config_block = true;
+        return;
+    }
+    if (boost::starts_with(comment, " CONFIG_BLOCK_END")) {
+        m_in_config_block = false;
+        return;
+    }
+
+    // Belt printer: the physical tilt magnitude from the belt header pnp writes
+    // (enables the preview's belt view). Only the header carries it outside the
+    // config block; the config block lists the key for every printer.
+    if (!m_in_config_block && boost::starts_with(comment, " belt_slice_rotation_angle = ")) {
+        try {
+            m_result.belt_tilt_angle = std::abs(std::stof(std::string(comment.substr(29))));
+        } catch (...) {}
         return;
     }
 
@@ -6005,6 +6041,12 @@ void GCodeProcessor::process_G92(const GCodeReader::GCodeLine& line)
     if (line.has_z()) {
         m_origin[Z] = m_end_position[Z] - line.z() * lengths_scale_factor;
         any_found = true;
+        // Belt only: G92 Z resets in the start G-code leave a constant machine-Z
+        // origin offset; the designed view subtracts it. Gated on belt_tilt_angle
+        // (set from the header, parsed before the body) so non-belt processing is
+        // byte-identical.
+        if (m_result.belt_tilt_angle != 0.f)
+            m_result.belt_z_origin = m_origin[Z];
     }
 
     if (line.has_e()) {
@@ -6986,7 +7028,12 @@ void GCodeProcessor::store_move_vertex(EMoveType type, EMovePathType path_type, 
         static_cast<unsigned char>(filament_id),
         m_cp_color.current,
         //BBS: add plate's offset to the rendering vertices
-        Vec3f(m_end_position[X] + m_x_offset, m_end_position[Y] + m_y_offset, m_processing_start_custom_gcode ? m_first_layer_height : m_end_position[Z]- m_z_offset) + m_extruder_offsets[filament_id],
+        // Belt printers keep the real Z during the start G-code: the designed-view
+        // back-transform couples machine Z into bed Y, so pinning it would draw a
+        // phantom segment from bed Y ~= 0 to the first toolpath (ticket 10).
+        Vec3f(m_end_position[X] + m_x_offset, m_end_position[Y] + m_y_offset,
+              (m_processing_start_custom_gcode && m_result.belt_tilt_angle == 0.f) ? m_first_layer_height : m_end_position[Z] - m_z_offset) +
+            m_extruder_offsets[filament_id],
         static_cast<float>(m_end_position[E] - m_start_position[E]),
         m_feedrate,
         0.0f, // actual feedrate

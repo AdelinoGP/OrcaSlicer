@@ -3089,6 +3089,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("enable_tower_interface_cooldown_during_tower", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("prime_tower_enable_framework", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("prime_tower_width", "multimaterial_settings_prime_tower#width");
+        optgroup->append_single_option_line("belt_purge_tower_width", "multimaterial_settings_prime_tower#belt-purge-tower-width");
         optgroup->append_single_option_line("prime_volume", "multimaterial_settings_prime_tower");
         optgroup->append_single_option_line("prime_tower_brim_width", "multimaterial_settings_prime_tower#brim-width");
         optgroup->append_single_option_line("prime_tower_infill_gap", "multimaterial_settings_prime_tower");
@@ -3151,6 +3152,8 @@ void TabPrint::build()
         optgroup = page->new_optgroup(L("Brim"), L"param_adhension");
         optgroup->append_single_option_line("brim_type", "others_settings_brim#type");
         optgroup->append_single_option_line("brim_width", "others_settings_brim#width");
+        optgroup->append_single_option_line("leading_brim_length", "others_settings_brim#leading-length");
+        optgroup->append_single_option_line("extra_brim_width", "others_settings_brim#extra-width");
         optgroup->append_single_option_line("brim_object_gap", "others_settings_brim#brim-object-gap");
         optgroup->append_single_option_line("brim_flow_ratio", "others_settings_brim#brim-flow-ratio");
         optgroup->append_single_option_line("brim_use_efc_outline", "others_settings_brim#brim-use-efc-outline");
@@ -3417,6 +3420,42 @@ void TabPrint::toggle_options()
             cb->Append(_(def->enum_labels[i]));
         }
         cb->SetValue(n);
+    }
+
+    // "Leading edge only" describes where a part meets a moving belt, so it is
+    // offered only on belt printers (ticket 10, upstream). Same pattern as
+    // support_style above: the field owns a copy of the option definition, and
+    // Choice maps the combobox selection straight onto that copy's enum_values,
+    // so rewriting both together keeps the mapping correct.
+    field = m_active_page->get_field("brim_type");
+    if (auto choice = dynamic_cast<Choice *>(field)) {
+        bool is_belt_printer = false;
+        if (m_preset_bundle) {
+            if (const auto *belt_opt = m_preset_bundle->printers.get_edited_preset().config.option<ConfigOptionBool>("belt_printer"))
+                is_belt_printer = belt_opt->value;
+        }
+        auto       def     = print_config_def.get("brim_type");
+        const auto current = m_config->opt_enum<BrimType>("brim_type");
+        auto      &opt     = const_cast<ConfigOptionDef &>(field->m_opt);
+        auto       cb      = dynamic_cast<ComboBox *>(choice->window);
+        // Keep the entry if it is already selected, so switching to a non-belt
+        // printer cannot leave the control showing a value it does not offer.
+        const bool offer_leading_edge = is_belt_printer || current == btLeadingEdgeOnly;
+        const bool offered = std::find(opt.enum_values.begin(), opt.enum_values.end(), "leading_edge_only") != opt.enum_values.end();
+        if (cb != nullptr && offer_leading_edge != offered) {
+            auto n = cb->GetValue();
+            opt.enum_values.clear();
+            opt.enum_labels.clear();
+            cb->Clear();
+            for (size_t i = 0; i < def->enum_values.size(); ++i) {
+                if (def->enum_values[i] == "leading_edge_only" && !offer_leading_edge)
+                    continue;
+                opt.enum_values.push_back(def->enum_values[i]);
+                opt.enum_labels.push_back(def->enum_labels[i]);
+                cb->Append(_(def->enum_labels[i]));
+            }
+            cb->SetValue(n);
+        }
     }
 
     // BBL printers do not support cone wipe tower
@@ -5273,6 +5312,8 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("use_firmware_retraction", "printer_basic_information_advanced#use-firmware-retraction");
         // optgroup->append_single_option_line("spaghetti_detector");
         optgroup->append_single_option_line("time_cost", "printer_basic_information_advanced#time-cost");
+        optgroup->append_single_option_line("build_plate_tilt_x", "printer_basic_information_advanced#build-plate-tilt");
+        optgroup->append_single_option_line("build_plate_tilt_y", "printer_basic_information_advanced#build-plate-tilt");
 
         optgroup  = page->new_optgroup(L("Cooling Fan"), "param_cooling_fan");
         Line line = Line{ L("Fan speed-up time"), optgroup->get_option("fan_speedup_time").opt.tooltip };
@@ -5289,18 +5330,24 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("extruder_clearance_height_to_rod", "printer_basic_information_extruder_clearance#height-to-rod");
         optgroup->append_single_option_line("extruder_clearance_height_to_lid", "printer_basic_information_extruder_clearance#height-to-lid");
 
-        // Belt printer (UpstreamSyncMap ticket 10): the controls whose effect
-        // pnp_cli now implements (P2.1-P2.4). Deferred keys (belt support
-        // floor, belt purge tower, frame-tilt decouple) stay out of v1.
+        // Belt printer (UpstreamSyncMap ticket 10). Everything except the
+        // "Enable belt printing" checkbox is hidden when belt_printer is off
+        // (see TabPrinter::toggle_options).
         auto belt_og = page->new_optgroup(L("Belt printer"), L"param_advanced");
         belt_og->append_single_option_line("belt_printer", "printer_basic_information_belt_printer#enable-belt-printing");
         belt_og->append_single_option_line("belt_printer_infinite_y", "printer_basic_information_belt_printer#infinite-y-axis");
         belt_og->append_single_option_line("belt_slice_rotation_angle", "printer_basic_information_belt_printer#tilt-angle");
         belt_og->append_single_option_line("belt_slice_rotation", "printer_basic_information_belt_printer#tilt-axis");
+        belt_og->append_single_option_line("belt_support_floor_offset", "printer_basic_information_belt_printer#support-floor-z-offset");
+        // Machine-frame transform: the shear (cot) + scale (1/sin) that map the
+        // G-code into the printer's machine frame are derived from the belt tilt.
+        // Only the axis remap and the expert decouple override are exposed.
         auto mf = page->new_optgroup(L("Machine frame transforms"), L"param_advanced");
         mf->append_single_option_line("gcode_remap_x", "printer_basic_information_machine_frame_transforms#g-code-axis-remap");
         mf->append_single_option_line("gcode_remap_y", "printer_basic_information_machine_frame_transforms#g-code-axis-remap");
         mf->append_single_option_line("gcode_remap_z", "printer_basic_information_machine_frame_transforms#g-code-axis-remap");
+        mf->append_single_option_line("belt_frame_tilt_decouple", "printer_basic_information_machine_frame_transforms#machine-frame-tilt");
+        mf->append_single_option_line("belt_frame_tilt_angle", "printer_basic_information_machine_frame_transforms#machine-frame-tilt");
 
         optgroup = page->new_optgroup(L("Adaptive bed mesh"), "param_adaptive_mesh");
         optgroup->append_single_option_line("bed_mesh_min", "printer_basic_information_adaptive_bed_mesh#bed-mesh");
@@ -5797,6 +5844,11 @@ if (is_marlin_flavor)
         optgroup->append_single_option_line("enable_filament_ramming", "printer_multimaterial_wipe_tower#enable-filament-ramming");
         optgroup->append_single_option_line("tool_change_on_wipe_tower", "printer_multimaterial_wipe_tower#tool-change-on-wipe-tower");
 
+        // Belt printers replace the classic wipe tower with an auto-generated
+        // purge prism; this is its enable (shown on belt printers only, see
+        // toggle_options()).
+        optgroup = page->new_optgroup(L("Belt purge tower"), "param_tower");
+        optgroup->append_single_option_line("enable_belt_purge_tower", "printer_multimaterial_wipe_tower#belt-purge-tower");
 
         optgroup = page->new_optgroup(L("Single extruder multi-material parameters"), "param_settings");
         optgroup->append_single_option_line("cooling_tube_retraction", "printer_multimaterial_semm_parameters#cooling-tube-position");
@@ -5974,6 +6026,15 @@ if (is_marlin_flavor)
 // this gets executed after preset is loaded and before GUI fields are updated
 void TabPrinter::on_preset_loaded()
 {
+    // Belt tilt sync (ticket 10, upstream R8): reset the belt->off transition
+    // tracking to the freshly loaded preset WITHOUT running update_fff()'s clear
+    // logic. A preset switch (belt -> non-belt) then enters update_fff() with
+    // m_was_belt_printer == false and keeps the new preset's manual tilt; an
+    // in-place belt toggle does not come through here, so its clear still fires.
+    m_was_belt_printer   = m_config->opt_bool("belt_printer");
+    m_belt_synced_tilt_x = m_config->opt_float("build_plate_tilt_x");
+    m_belt_synced_tilt_y = m_config->opt_float("build_plate_tilt_y");
+
     // Orca
     //update nozzle_volume_type
     const Preset& current_printer = m_preset_bundle->printers.get_selected_preset();
@@ -6273,20 +6334,28 @@ void TabPrinter::toggle_options()
         toggle_line("cooling_filter_enabled", m_config->opt_bool("support_cooling_filter"));
 
         // Belt printer (UpstreamSyncMap ticket 10): show belt-specific settings
-        // only when belt_printer is enabled. The tilt is derived from the belt
-        // angle on belt printers, so keep it read-only there. (Upstream's
-        // toggle_* reason strings need a 4-argument form this fork lacks.)
+        // only when belt_printer is enabled. update_fff() derives
+        // build_plate_tilt_{x,y} from the belt tilt on a belt printer, so an edit
+        // there would be overwritten; keep them read-only. (Upstream's toggle_*
+        // reason strings need a 4-argument form this fork lacks.)
         bool is_belt = m_config->opt_bool("belt_printer");
         toggle_option("build_plate_tilt_x", !is_belt, -1);
+        toggle_option("build_plate_tilt_y", !is_belt, -1);
         toggle_line("belt_printer_infinite_y", is_belt, -1);
         toggle_line("belt_slice_rotation_angle", is_belt, -1);
         toggle_line("belt_slice_rotation", is_belt, -1);
+        toggle_line("belt_support_floor_offset", is_belt, -1);
         for (auto el : {"gcode_remap_x", "gcode_remap_y", "gcode_remap_z"})
             toggle_line(el, is_belt, -1);
         // Rotation is the only mesh-side belt transform. Gray out its angle
         // when no rotation axis is selected.
         auto rot_axis = m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation")->value;
         toggle_option("belt_slice_rotation_angle", is_belt && rot_axis != BeltRotationAxis::None, -1);
+        // Machine-frame transform: derived from the belt tilt. Only the expert
+        // decouple override is exposed; its angle is shown only when decoupled.
+        const bool expert_or_above = m_mode >= comExpert;
+        toggle_line("belt_frame_tilt_decouple", is_belt && expert_or_above, -1);
+        toggle_line("belt_frame_tilt_angle", is_belt && expert_or_above && m_config->opt_bool("belt_frame_tilt_decouple"), -1);
     }
     
 
@@ -6297,8 +6366,12 @@ void TabPrinter::toggle_options()
     }
 
     if (m_active_page->title() == L("Multimaterial")) {
+        // Belt printers use the belt purge tower instead of the classic wipe
+        // tower: show its enable only on belt printers (ticket 10).
+        const bool is_belt_printer = m_config->opt_bool("belt_printer");
+        toggle_line("enable_belt_purge_tower", is_belt_printer);
         const bool supports_wipe_tower_2 = !is_BBL_printer && m_config->opt_enum<WipeTowerType>("wipe_tower_type") == WipeTowerType::Type2;
-        toggle_line("wipe_tower_type", !is_BBL_printer);
+        toggle_line("wipe_tower_type", !is_BBL_printer && !is_belt_printer);
         // SoftFever: hide specific settings for BBL printer
         for (auto el : {
                  "enable_filament_ramming",
@@ -6551,6 +6624,32 @@ void TabPrinter::update_fff()
         m_rebuild_kinematics_page = true;
         m_use_silent_mode = m_config->opt_bool("silent_mode");
     }
+
+    // Belt printer (ticket 10): keep build_plate_tilt_{x,y} synced to the belt
+    // rotation, the single source of truth for the physical tilt. pnp refuses a
+    // non-zero tilt that disagrees with the belt (P2.4), so without this a
+    // belt-angle edit would leave a stale tilt and every slice would be refused.
+    //
+    // Upstream R8: clear the tilt only on a genuine in-place belt-off toggle, and
+    // only if it still holds the value belt-sync last wrote - value-guessing would
+    // wipe a legitimate manual tilt on a non-belt tilted-bed printer. Preset
+    // switches reset the tracking in on_preset_loaded().
+    if (m_config->opt_bool("belt_printer")) {
+        const BeltPhysicalTilt tilt = belt_physical_tilt(m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation")->value,
+                                                         m_config->opt_float("belt_slice_rotation_angle"));
+        if (m_config->opt_float("build_plate_tilt_x") != tilt.tilt_x_deg)
+            m_config->set_key_value("build_plate_tilt_x", new ConfigOptionFloat(tilt.tilt_x_deg));
+        if (m_config->opt_float("build_plate_tilt_y") != tilt.tilt_y_deg)
+            m_config->set_key_value("build_plate_tilt_y", new ConfigOptionFloat(tilt.tilt_y_deg));
+        m_belt_synced_tilt_x = tilt.tilt_x_deg;
+        m_belt_synced_tilt_y = tilt.tilt_y_deg;
+    } else if (m_was_belt_printer) {
+        if (m_config->opt_float("build_plate_tilt_x") == m_belt_synced_tilt_x)
+            m_config->set_key_value("build_plate_tilt_x", new ConfigOptionFloat(0.));
+        if (m_config->opt_float("build_plate_tilt_y") == m_belt_synced_tilt_y)
+            m_config->set_key_value("build_plate_tilt_y", new ConfigOptionFloat(0.));
+    }
+    m_was_belt_printer = m_config->opt_bool("belt_printer");
 
     toggle_options();
 }

@@ -648,6 +648,13 @@ class TabPrinter : public Tab
 {
 private:
 	bool		m_use_silent_mode = false;
+	// Belt tilt sync (ticket 10): whether the edited printer was a belt printer at
+	// the last update_fff(), reset by on_preset_loaded() so a preset switch is not
+	// mistaken for an in-place belt-off toggle; and the exact build_plate_tilt_{x,y}
+	// values belt-sync last wrote.
+	bool		m_was_belt_printer = false;
+	double		m_belt_synced_tilt_x = 0.;
+	double		m_belt_synced_tilt_y = 0.;
 	void		append_option_line(ConfigOptionsGroupShp optgroup, const std::string opt_key, const std::string& label_path = "");
 	bool		m_rebuild_kinematics_page = false;
 	void        update_input_shaper_menu(GCodeFlavor flavor);

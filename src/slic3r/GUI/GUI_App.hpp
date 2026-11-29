@@ -803,6 +803,8 @@ wxDECLARE_EVENT(EVT_UPDATE_BUNDLE_COMPLETE, wxCommandEvent);
 
 
 bool is_support_filament(int extruder_id, bool strict_check = true);
+// World "up" for slope shading and the gravity arrow, tilted with build_plate_tilt_{x,y}.
+Vec3d build_plate_tilt_up_direction();
 bool is_soluble_filament(int extruder_id);
 // check if the filament for model is in the list
 bool has_filaments(const std::vector<string>& model_filaments);

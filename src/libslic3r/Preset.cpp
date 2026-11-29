@@ -1100,7 +1100,7 @@ static std::vector<std::string> s_Preset_print_options{
     "top_surface_speed", "support_speed", "support_object_xy_distance", "support_object_first_layer_gap", "support_interface_speed",
     "bridge_speed", "internal_bridge_speed", "gap_infill_speed", "travel_speed", "travel_speed_z", "initial_layer_speed",
     "outer_wall_acceleration", "initial_layer_acceleration", "top_surface_acceleration", "default_acceleration", "skirt_type", "skirt_loops", "skirt_speed","min_skirt_length", "skirt_distance", "skirt_start_angle", "skirt_height","single_loop_draft_shield", "draft_shield",
-    "brim_width", "brim_object_gap", "brim_flow_ratio", "brim_use_efc_outline", "combine_brims", "brim_type", "brim_ears_max_angle", "brim_ears_detection_length", "enable_support", "support_type", "support_threshold_angle", "support_threshold_overlap","enforce_support_layers",
+    "brim_width", "leading_brim_length", "extra_brim_width", "brim_object_gap", "brim_flow_ratio", "brim_use_efc_outline", "combine_brims", "brim_type", "brim_ears_max_angle", "brim_ears_detection_length", "enable_support", "support_type", "support_threshold_angle", "support_threshold_overlap","enforce_support_layers",
     "raft_layers", "raft_first_layer_density", "raft_first_layer_expansion", "raft_contact_distance", "raft_expansion",
     "support_base_pattern", "support_base_pattern_spacing", "support_expansion", "support_style",
     // BBS
@@ -1165,6 +1165,9 @@ static std::vector<std::string> s_Preset_print_options{
     "enable_prime_tower",
     "prime_tower_enable_framework",
     "prime_tower_width",
+    // UpstreamSyncMap ticket 10: belt purge tower.
+    "belt_purge_tower_width",
+    "belt_purge_tower_object",
     "prime_tower_brim_width",
     "prime_tower_skip_points",
     "prime_volume",
@@ -1421,6 +1424,9 @@ static std::vector<std::string> s_Preset_printer_options {
     // UpstreamSyncMap ticket 03: printer keys carried by the synced machine profiles.
     "build_plate_tilt_x", "belt_printer", "belt_printer_infinite_y", "belt_slice_rotation", "belt_slice_rotation_angle",
     "gcode_remap_x", "gcode_remap_y", "gcode_remap_z",
+    // UpstreamSyncMap ticket 10: the belt keys upstream defines beyond the preset-referenced set.
+    "build_plate_tilt_y", "belt_frame_tilt_decouple", "belt_frame_tilt_angle", "belt_support_floor_offset",
+    "enable_belt_purge_tower",
     "is_imex", "imex_gantry_count", "imex_tools_per_gantry", "imex_tool_layout", "imex_nozzle_clearance_x",
     "imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes",
     "default_print_profile", "inherits",

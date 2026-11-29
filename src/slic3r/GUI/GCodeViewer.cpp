@@ -1,6 +1,7 @@
 #include "libslic3r/libslic3r.h"
 #include "GCodeViewer.hpp"
 
+#include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/BuildVolume.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Print.hpp"
@@ -1129,13 +1130,22 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
 {
     m_loaded_as_preview = false;
 
+    // Belt printers (ticket 10): the designed/raw view is driven by the G-code
+    // itself. Only pnp's belt header carries the tilt outside the config block,
+    // so gcode_result.belt_tilt_angle says whether this is belt G-code.
+    m_belt_view_enabled = gcode_result.belt_tilt_angle > 0.f;
+    m_belt_angle_deg    = gcode_result.belt_tilt_angle;
+
     const bool current_top_layer_only = m_viewer.is_top_layer_only_view_range();
     const bool required_top_layer_only = get_app_config()->get_bool("seq_top_layer_only");
     if (current_top_layer_only != required_top_layer_only)
         m_viewer.toggle_top_layer_only_view_range();
 
-    // avoid processing if called with the same gcode_result
-    if (m_last_result_id == gcode_result.id && wxGetApp().is_editor()) {
+    // avoid processing if called with the same gcode_result. On a belt printer the
+    // geometry fed to libvgcode also depends on the designed/raw view, so the same
+    // result is converted again when that view has been toggled.
+    const bool same_belt_view = !m_belt_view_enabled || m_last_belt_show_designed == m_belt_show_designed;
+    if (m_last_result_id == gcode_result.id && wxGetApp().is_editor() && same_belt_view) {
         //BBS: add logs
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": the same id %1%, return directly, result %2% ") % m_last_result_id % (&gcode_result);
 
@@ -1176,8 +1186,20 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
         return;
     }
 
-    // convert data from PrusaSlicer format to libvgcode format
-    libvgcode::GCodeInputData data = libvgcode::convert(gcode_result, str_tool_colors, str_color_print_colors, m_viewer);
+    // convert data from PrusaSlicer format to libvgcode format.
+    // Belt printers (ticket 10): in the designed view, map the machine-frame
+    // toolpaths back to the bed frame the plate shows (machine frame and remap
+    // inverted). pnp removes its slicing lift before the remap, so this is exact:
+    // no per-object anchoring is needed, unlike upstream. G92 Z offsets left by the
+    // start G-code are subtracted first so every move maps to its belt coordinate.
+    const bool  is_belt  = m_belt_view_enabled && print.config().belt_printer.value;
+    Transform3d belt_inv = (is_belt && m_belt_show_designed) ? BeltTransformPipeline::build_gcode_back_transform(print.config()) :
+                                                               Transform3d::Identity();
+    if (is_belt && m_belt_show_designed && gcode_result.belt_z_origin != 0.0f)
+        belt_inv = belt_inv * Transform3d(Eigen::Translation3d(Vec3d(0.0, 0.0, -double(gcode_result.belt_z_origin))));
+    const bool apply_belt = is_belt && m_belt_show_designed && !belt_inv.matrix().isApprox(Transform3d::Identity().matrix());
+    libvgcode::GCodeInputData data = libvgcode::convert(gcode_result, str_tool_colors, str_color_print_colors, m_viewer,
+                                                        apply_belt ? &belt_inv : nullptr);
 
 //#define ENABLE_DATA_EXPORT 1
 //#if ENABLE_DATA_EXPORT
@@ -1275,6 +1297,25 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     m_viewer.reset_default_extrusion_roles_colors();
     m_viewer.load(std::move(data));
 
+    // Belt printers: libvgcode labels a layer with the height of its toolpaths,
+    // which on a tilted layer is wherever its last extrusion ended, and the slider
+    // assumes the list increases. Give it each layer's print Z (pnp's ;Z: tag, which
+    // increases along the belt), numbered the way libvgcode::convert() renumbers
+    // belt layers: consecutively over the moves that exist.
+    m_belt_layer_zs.clear();
+    if (is_belt) {
+        size_t src_layer_id = std::numeric_limits<size_t>::max();
+        for (size_t i = 1; i < gcode_result.moves.size(); ++i) {
+            const GCodeProcessorResult::MoveVertex &mv = gcode_result.moves[i];
+            if (size_t(mv.layer_id) != src_layer_id) {
+                src_layer_id = size_t(mv.layer_id);
+                m_belt_layer_zs.emplace_back(double(mv.print_z));
+            }
+        }
+        if (m_belt_layer_zs.size() != m_viewer.get_layers_count())
+            m_belt_layer_zs.clear();
+    }
+
 // #if !VGCODE_ENABLE_COG_AND_TOOL_MARKERS
 //     const size_t vertices_count = m_viewer.get_vertices_count();
 //     m_cog.reset();
@@ -1307,13 +1348,28 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
             });
     m_paths_bounding_box = BoundingBoxf3(libvgcode::convert(bbox[0]).cast<double>(), libvgcode::convert(bbox[1]).cast<double>());
 
-    if (wxGetApp().is_editor())
-        m_contained_in_bed = wxGetApp().plater()->build_volume().all_paths_inside(gcode_result, m_paths_bounding_box);
+    if (wxGetApp().is_editor()) {
+        if (is_belt) {
+            // The moves are machine-frame coordinates (Z is belt travel), so the
+            // per-move test in all_paths_inside() cannot pass on a belt. Judge the
+            // back-transformed box instead, open along Y when the belt is infinite.
+            BoundingBoxf3 bed = wxGetApp().plater()->build_volume().bounding_volume();
+            bed.offset(1.);
+            if (print.config().belt_printer_infinite_y.value) {
+                bed.min.y() = -1e5;
+                bed.max.y() = 1e5;
+            }
+            m_contained_in_bed = !m_belt_show_designed || !m_paths_bounding_box.defined ||
+                                 (bed.contains(m_paths_bounding_box.min) && bed.contains(m_paths_bounding_box.max));
+        } else
+            m_contained_in_bed = wxGetApp().plater()->build_volume().all_paths_inside(gcode_result, m_paths_bounding_box);
+    }
 
     m_extruders_count = gcode_result.filaments_count;
 
     //BBS: move the id to the end of reset
     m_last_result_id = gcode_result.id;
+    m_last_belt_show_designed = m_belt_show_designed;
     m_gcode_result = &gcode_result;
     m_move_type_counts.fill(0);
     for (auto& move_type_times : m_move_type_times)
@@ -1554,6 +1610,7 @@ void GCodeViewer::reset()
     m_only_gcode_in_preview = false;
 
     m_viewer.reset();
+    m_belt_layer_zs.clear();
 
     m_paths_bounding_box = BoundingBoxf3();
     m_max_bounding_box = BoundingBoxf3();

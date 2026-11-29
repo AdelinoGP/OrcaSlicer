@@ -249,6 +249,36 @@ enum class BeltRotationAxis
     Z    = 3,
 };
 
+// Physical belt tilt derived from the slicing rotation (upstream
+// BeltTransformPipeline::physical_tilt): the single source of truth that
+// build_plate_tilt_{x,y} are synced to on a belt printer. Rotation about X tilts
+// the plate about X, about Y tilts it about Y; Z / None do not tilt the belt. The
+// magnitude is |angle|, so a negative rotation still reports a positive tilt.
+struct BeltPhysicalTilt { double tilt_x_deg = 0.; double tilt_y_deg = 0.; };
+inline BeltPhysicalTilt belt_physical_tilt(BeltRotationAxis axis, double angle_deg)
+{
+    BeltPhysicalTilt t;
+    const double mag = angle_deg < 0. ? -angle_deg : angle_deg;
+    if (axis == BeltRotationAxis::X)
+        t.tilt_x_deg = mag;
+    else if (axis == BeltRotationAxis::Y)
+        t.tilt_y_deg = mag;
+    return t;
+}
+
+// Tilt window within which the BELT plane, not the bed plane, is the brim's
+// adhesion surface (upstream BeltBrim.hpp BELT_BRIM_{MIN,MAX}_TILT_DEG). Below
+// ~1 degree a belt is a flat bed; above ~85 degrees the brim is a sliver. pnp's
+// skirt-brim module uses the same window.
+inline constexpr double BELT_BRIM_MIN_TILT_DEG = 1.;
+inline constexpr double BELT_BRIM_MAX_TILT_DEG = 85.;
+inline bool belt_brim_tilted(BeltRotationAxis axis, double angle_deg)
+{
+    const double tilt = angle_deg < 0. ? -angle_deg : angle_deg;
+    return (axis == BeltRotationAxis::X || axis == BeltRotationAxis::Y) && tilt >= BELT_BRIM_MIN_TILT_DEG &&
+           tilt <= BELT_BRIM_MAX_TILT_DEG;
+}
+
 enum class RemapAxis
 {
     PosX = 0, PosY = 1, PosZ = 2,
@@ -344,6 +374,10 @@ enum BrimType {
     btInnerOnly,
     btOuterAndInner,
     btNoBrim,
+    // Belt printers: brim only where the part first touches the belt, nothing after
+    // that.  Appended last so no existing value shifts.  On a non-belt printer this
+    // has no meaning and behaves as btOuterOnly.
+    btLeadingEdgeOnly,
 };
 
 enum TimelapseType : int {
@@ -1207,6 +1241,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                brim_use_efc_outline))
     ((ConfigOptionEnum<BrimType>,      brim_type))
     ((ConfigOptionFloat,               brim_width))
+    // Belt printers only (UpstreamSyncMap ticket 10): directional brim extras.
+    ((ConfigOptionFloat,               leading_brim_length))
+    ((ConfigOptionFloat,               extra_brim_width))
     ((ConfigOptionFloat,               brim_ears_detection_length))
     ((ConfigOptionFloat,               brim_ears_max_angle))
     ((ConfigOptionFloat,               skirt_start_angle))
@@ -1289,6 +1326,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     // BBS
     ((ConfigOptionBool,                flush_into_infill))
     ((ConfigOptionBool,                flush_into_support))
+    // Marker for the auto-generated belt purge prism (ticket 10); identifies the
+    // object to the GUI auto-manager and to pnp's purge routing.
+    ((ConfigOptionBool,                belt_purge_tower_object))
     // BBS
     ((ConfigOptionFloat,              tree_support_branch_distance))
     ((ConfigOptionFloat,              tree_support_tip_diameter))
@@ -1843,6 +1883,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
 
     // Build plate tilt for off-axis gravity support generation (printer-level setting).
     ((ConfigOptionFloat,               build_plate_tilt_x))
+    ((ConfigOptionFloat,               build_plate_tilt_y))
     // Belt printer settings (printer-level).
     ((ConfigOptionBool,                belt_printer))
     ((ConfigOptionBool,                belt_printer_infinite_y))
@@ -1852,11 +1893,21 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     // transform (shear + scale, derived from the tilt angle).
     ((ConfigOptionEnum<BeltRotationAxis>, belt_slice_rotation))
     ((ConfigOptionFloat,                  belt_slice_rotation_angle))
+    // Expert override: decouple the machine-frame tilt angle from the pre-slice
+    // rotation angle.  When disabled, the machine frame uses belt_slice_rotation_angle.
+    ((ConfigOptionBool,                   belt_frame_tilt_decouple))
+    ((ConfigOptionFloat,                  belt_frame_tilt_angle))
     // G-code axis remap with sign, applied after slicing during G-code
     // generation and before the machine-frame shear/scale.
     ((ConfigOptionEnum<RemapAxis>,        gcode_remap_x))
     ((ConfigOptionEnum<RemapAxis>,        gcode_remap_y))
     ((ConfigOptionEnum<RemapAxis>,        gcode_remap_z))
+    ((ConfigOptionFloat,                  belt_support_floor_offset))
+    // Width (machine X, across the belt) of the auto-generated belt purge prism.
+    ((ConfigOptionFloat,                  belt_purge_tower_width))
+    // Belt-printer-only purge tower: the auto-generated purge prism that replaces
+    // the classic wipe tower on belt printers.
+    ((ConfigOptionBool,                   enable_belt_purge_tower))
 
     //BBS
     ((ConfigOptionInts,               additional_cooling_fan_speed))
