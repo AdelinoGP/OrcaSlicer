@@ -980,3 +980,33 @@ TEST_CASE("the pinned backend's own schema leaves only the known dead rows",
         WARN("dead curated row: " << d.orca_key << " -> " << d.pnp_key);
     REQUIRE(dead.size() == 0);
 }
+
+TEST_CASE("IMEX mode tables and printer_extruder_id emit full arrays instead of element 0", "[pnp][translator][imex]")
+{
+    DynamicPrintConfig cfg;
+    cfg.set_key_value("imex_mode_names", new ConfigOptionStrings({"primary", "copy", "mirror"}));
+    cfg.set_key_value("imex_mode_active_tools", new ConfigOptionStrings({"0:P", "0:P,1:C", "0:P,1:M"}));
+    cfg.set_key_value("imex_mode_gcodes", new ConfigOptionStrings({
+        "SET_PRINT_MODE MODE=PRIMARY",
+        "SET_PRINT_MODE MODE=COPY",
+        "SET_PRINT_MODE MODE=MIRROR\nG28 X"}));
+    cfg.set_key_value("printer_extruder_id", new ConfigOptionInts({1, 2}));
+    cfg.set_key_value("printable_area", new ConfigOptionPoints({{10., 0.}, {390., 0.}, {390., 400.}, {10., 400.}}));
+
+    const PnpConfigTranslator::PnpKeyUniverse universe = universe_of(
+        {"imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes", "printer_extruder_id", "printable_area"});
+    const auto res = PnpConfigTranslator::translate(cfg, &universe);
+
+    REQUIRE(res.json.at("imex_mode_names") == json::array({"primary", "copy", "mirror"}));
+    REQUIRE(res.json.at("imex_mode_active_tools") == json::array({"0:P", "0:P,1:C", "0:P,1:M"}));
+    REQUIRE(res.json.at("imex_mode_gcodes") == json::array({
+        "SET_PRINT_MODE MODE=PRIMARY",
+        "SET_PRINT_MODE MODE=COPY",
+        "SET_PRINT_MODE MODE=MIRROR\nG28 X"}));
+    REQUIRE(res.json.at("printer_extruder_id") == json::array({1, 2}));
+    REQUIRE(res.json.at("printable_area") == json::array({10., 0., 390., 0., 390., 400., 10., 400.}));
+    REQUIRE_FALSE(has_warning_for(res.warnings, "imex_mode_names"));
+    REQUIRE_FALSE(has_warning_for(res.warnings, "imex_mode_active_tools"));
+    REQUIRE_FALSE(has_warning_for(res.warnings, "imex_mode_gcodes"));
+    REQUIRE_FALSE(has_warning_for(res.warnings, "printer_extruder_id"));
+}

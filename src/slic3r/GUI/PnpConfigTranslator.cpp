@@ -400,16 +400,41 @@ PnpTranslationResult translate(const DynamicPrintConfig& cfg, const PnpKeyUniver
     // Tier B — renames / transforms (mapping asset, Tier-B table).
     // -----------------------------------------------------------------------
 
-    // printable_area -> bed_shape: points list -> flat [x0, y0, x1, y1, ...]
-    // in mm (pnp types it float-list; nested pairs fail config resolution).
+    // printable_area -> printable_area & bed_shape: points list -> flat
+    // [x0, y0, x1, y1, ...] in mm (pnp declares printable_area as float-list;
+    // the identity pass's vector_elem0_to_json would truncate it to point 0).
     if (auto* pts = cfg.option<ConfigOptionPoints>("printable_area"); pts != nullptr) {
+        route("printable_area", "printable_area");
         route("printable_area", "bed_shape");
         json shape = json::array();
         for (const Vec2d& p : pts->values) {
             shape.push_back(p.x());
             shape.push_back(p.y());
         }
-        out["bed_shape"] = std::move(shape);
+        out["printable_area"] = shape;
+        out["bed_shape"]      = std::move(shape);
+    }
+
+    // IMEX mode tables and printer_extruder_id are full printer-level vectors
+    // (one entry per IMEX mode or per extruder, not per-extruder scalars). The
+    // identity pass collapses vectors via vector_elem0_to_json, which would
+    // strip every mode past "primary" and every tool past T0. Emit the full
+    // typed arrays (raw strings for imex_mode_gcodes so newlines stay unescaped).
+    for (const char* key : {"imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes"}) {
+        if (auto* strs = cfg.option<ConfigOptionStrings>(key); strs != nullptr && !strs->values.empty()) {
+            route(key, key);
+            json arr = json::array();
+            for (const std::string& s : strs->values)
+                arr.push_back(s);
+            out[key] = std::move(arr);
+        }
+    }
+    if (auto* ids = cfg.option<ConfigOptionInts>("printer_extruder_id"); ids != nullptr && !ids->values.empty()) {
+        route("printer_extruder_id", "printer_extruder_id");
+        json arr = json::array();
+        for (int id : ids->values)
+            arr.push_back(id);
+        out["printer_extruder_id"] = std::move(arr);
     }
 
     // <active bed type>_plate_temp_initial_layer -> bed_temperature_initial_layer_single.
