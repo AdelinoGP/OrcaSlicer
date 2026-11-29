@@ -1,6 +1,6 @@
 ---
 title: Belt printers
-status: in-progress
+status: closed
 type: implementation
 assignee: opencode-agent
 blocked-by: []
@@ -139,11 +139,15 @@ An audit of the initial closure (`bacd5cf2` / `834d5e1e0a`) found that the imple
 | 4. Belt brim & first-layer band | `60a732ed` | `db0e28fa2b` | Tilted-belt brim across all belt-contacting layers in `skirt-brim` (`[1°, 85°]` window matching `BELT_BRIM_{MIN,MAX}_TILT_DEG`); e2e proves multi-layer brim sits flat at `bed_z ≈ 0` flanking both sides. |
 | 5. General flush-into | `6ab9edbe` | `526587132a` | `flush_into_infill`, `flush_into_support`, `flush_into_objects` (default `false` so Cartesian output is unchanged) in `wipe-tower` + `slicer-gcode` purge guard; unit-tested across all three modes. |
 | 6. Belt purge prism | `6b70cab7` / `563ecb28` | `1469346fb6` / `22d02835bf` | `belt_purge_tower_enabled`/`width`/`object`, `inject_belt_purge_prism` pre-forward-transform so the prism slices through the belt pipeline; e2e proves prism extrusions map back cleanly beside the part. |
-| 7. Fork GUI presentation & preview | — | `57adbe5675` | `BeltTransform` (`MachineFrameTransform` + `BeltTransformPipeline` + 39 Catch2 assertions), infinite-Y plate/bounds in `3DBed`/`PartPlate`/`Plater`, `build_plate_tilt_x/y` sync on printer tab, `GCodeProcessor`/`GCodeViewer` belt header & back-transform, hotkey `B` tilt toggle, tilted-gravity shaders. |
+| 7. Fork GUI presentation & preview | — | `57adbe5675` | `BeltTransform` (`MachineFrameTransform` + `BeltTransformPipeline` + 39 Catch2 assertions), infinite-Y plate/bounds in `3DBed`/`PartPlate`/`Plater`, `build_plate_tilt_x/y` sync on printer tab, `GCodeProcessor`/`GCodeViewer` belt header & back-transform, hotkey `B` designed/raw G-code toggle, tilted-gravity shaders. |
+| 8. Live GUI walkthrough & closure | `893cf4cc` | `ac82ed0370` + closure | Live GUI slice of `IdeaFormer IR3 V2` caught `skirt-brim` rejecting inherited `min_skirt_length > 0` on tilted belts (fixed in `893cf4cc`). Re-ran live GUI walkthrough via `cua-driver 0.68` and captured verified screenshots in `docs/UpstreamSyncMap/assets/10/`. |
 
 ### Verification (reopen)
 
-- **Cargo tests:** `slicer-ir` belt unit suite 21/21 pass; `slicer-config` (census + scope eligibility) all pass; `wipe-tower`, `skirt-brim`, `slicer-gcode` all pass; `slicer-runtime` `belt_acceptance_tdd` **13/13 pass**.
+- **Cargo tests:** `slicer-ir` belt unit suite 21/21 pass; `slicer-config` (census + scope eligibility) all pass; `wipe-tower`, `skirt-brim` (24/24), `slicer-gcode` all pass; `slicer-runtime` `belt_acceptance_tdd` **13/13 pass**.
 - **Fork build & tests:** `xmake pnp` staged 1 binary + 24 modules; `xmake build -j2 OrcaSlicer_app_gui` green; `xmake test` **7/7 suites pass** (including 39 assertions in 4 `BeltTransform` test cases).
 - **Bundled `pnp_cli.exe` 0.5 mm re-import check:** Sliced a 20×60×40 mm tall part at 45° X-rotation (`rev_x`, `pos_z`, `pos_y`, `brim_width: 0`). Output: 12,433 extrusions across 352 layers, belt header present; mapping every extrusion back to bed frame yields `[118.125, 98.160, 0.159]..[137.875, 157.982, 39.982]` against centered `[118, 98, 0]..[138, 158, 40]` (**max outside error = `0.0000 mm`**, well within 0.5 mm).
-- **Remaining gate before closing:** `cua-driver 0.38.0` is installed and passes `health_report`, and `orca-slicer.exe` starts and loads the IdeaFormer IR3 V2 preset cleanly, but this command session currently has `EnumWindows = 0` visible top-level windows (locked/non-interactive desktop). Ticket stays `in-progress` until the GUI screenshots (`01-belt-preset-plate.png`, `02-belt-tilt-view.png`, `03-belt-gcode-preview.png`) are captured in an unlocked desktop session.
+- **GUI walkthrough (`cua-driver 0.68`, verified visually):**
+  - `docs/UpstreamSyncMap/assets/10/01-belt-preset-plate.png`: `IdeaFormer IR3 V2` (`0.4` nozzle, `0.20mm Standard @IdeaFormer IR3 V2`) loaded, infinite-Y belt plate rendered with the 20×60×40 mm part on the belt and `Arc fitting` disabled.
+  - `docs/UpstreamSyncMap/assets/10/02-belt-gcode-preview.png`: Live in-GUI slice via bundled `pnp_cli.exe` (352 layers, including belt `Brim`) rendered in the Preview tab back-transformed onto the exact bed-frame position of the part.
+  - `docs/UpstreamSyncMap/assets/10/03-belt-raw-gcode-toggle.png`: Hotkey `B` on the Preview tab toggling between designed bed-frame preview and raw machine-frame belt G-code.
