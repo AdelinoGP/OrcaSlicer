@@ -1,6 +1,6 @@
 ---
 title: Belt printers
-status: closed
+status: in-progress
 type: implementation
 assignee: opencode-agent
 blocked-by: []
@@ -119,3 +119,31 @@ through the GUI save path.
   the IdeaFormer presets already size for belt use. A wrong-size plate would be visible
   in the walkthrough gap above.
 - `BeltPurgeTower.cpp` deferred to ticket 12's follow-up, as the ticket sequences.
+
+## Audit & Reopen (2026-11-28 / 2026-11-29)
+
+An audit of the initial closure (`bacd5cf2` / `834d5e1e0a`) found that the implementation failed on ordinary parts and several claims in the closure summary above were false:
+
+1. **Silent empty G-code on ordinary parts:** Without upstream's plate-wide Z-shift, rotating plate-placed geometry about the world origin lifted ordinary parts (20 mm cube, 40×40×30 box, 200×20×20 bar, support/overhang fixtures) tens of millimetres above `z = 0`, causing `run.rs` to slice empty layers and exit 0 with `status ok`.
+2. **False test claims:** The `28.03`/`219.2` numbers were never asserted (only loose bounds); `.expected_bbox` and `.expected_transform.json` were never read; the round-trip unit test inverted the same matrix it was supposed to verify; `belt_printer_infinite_y` was read and unused; `build_plate_tilt_x` was not on any settings page and nothing synced it with the belt angle.
+3. **Latent bugs:** `rev_*` remap read `printable_area` at the wrong index (`y_max = 0` on real GUI polygons); partial-axis moves wrote stale coordinates; `belt_printer` with supports emitted zero support moves.
+4. **Unported scope:** Belt support floor, belt brim / first-layer band, frame-tilt decouple, `build_plate_tilt_y`, flush-into, belt purge prism, and GUI plate/preview/tilt presentation were all missing.
+
+### Reopen implementation (landed locally on `pnp/main` and `pinch_n_print_cli/master`)
+
+| Piece | pnp commit | Fork commit | Summary |
+|---|---|---|---|
+| 1. Core fix, Z-shift, infinite-Y, shape sweep | `07883095` | `daaffe78cb` | Plate-wide `belt_z_shift` lift, `bed_shape` `rev_*` offset, full-XYZ move tracking, infinite-Y off-bed warning bypass, independent geometry unit tests + 7-shape e2e sweep asserting `.expected_bbox`/`.expected_transform.json`. |
+| 2. Belt header, decouple, tilt Y, raft refusal | `3659fbc5` | `c02ee7a604` | Belt header emitted before G-code stream; `build_plate_tilt_y`, `belt_frame_tilt_decouple`, `belt_frame_tilt_angle`; physical-tilt check; `support_raft_layers > 0` refusal on belts. |
+| 3. Belt support floor | `69c4e9d2` | `757c1d7ddf` | `belt_support_floor_offset`, `BeltFloorContext` in `slicer-ir::belt`, `slicer_sdk::belt_floor::BeltFloor`, wired into `traditional-support-planner`, `tree-support-planner`, `skirt-brim`, and `wipe-tower`; e2e proves traditional & tree supports emit and stop at the belt floor. |
+| 4. Belt brim & first-layer band | `60a732ed` | `db0e28fa2b` | Tilted-belt brim across all belt-contacting layers in `skirt-brim` (`[1°, 85°]` window matching `BELT_BRIM_{MIN,MAX}_TILT_DEG`); e2e proves multi-layer brim sits flat at `bed_z ≈ 0` flanking both sides. |
+| 5. General flush-into | `6ab9edbe` | `526587132a` | `flush_into_infill`, `flush_into_support`, `flush_into_objects` (default `false` so Cartesian output is unchanged) in `wipe-tower` + `slicer-gcode` purge guard; unit-tested across all three modes. |
+| 6. Belt purge prism | `6b70cab7` / `563ecb28` | `1469346fb6` / `22d02835bf` | `belt_purge_tower_enabled`/`width`/`object`, `inject_belt_purge_prism` pre-forward-transform so the prism slices through the belt pipeline; e2e proves prism extrusions map back cleanly beside the part. |
+| 7. Fork GUI presentation & preview | — | `57adbe5675` | `BeltTransform` (`MachineFrameTransform` + `BeltTransformPipeline` + 39 Catch2 assertions), infinite-Y plate/bounds in `3DBed`/`PartPlate`/`Plater`, `build_plate_tilt_x/y` sync on printer tab, `GCodeProcessor`/`GCodeViewer` belt header & back-transform, hotkey `B` tilt toggle, tilted-gravity shaders. |
+
+### Verification (reopen)
+
+- **Cargo tests:** `slicer-ir` belt unit suite 21/21 pass; `slicer-config` (census + scope eligibility) all pass; `wipe-tower`, `skirt-brim`, `slicer-gcode` all pass; `slicer-runtime` `belt_acceptance_tdd` **13/13 pass**.
+- **Fork build & tests:** `xmake pnp` staged 1 binary + 24 modules; `xmake build -j2 OrcaSlicer_app_gui` green; `xmake test` **7/7 suites pass** (including 39 assertions in 4 `BeltTransform` test cases).
+- **Bundled `pnp_cli.exe` 0.5 mm re-import check:** Sliced a 20×60×40 mm tall part at 45° X-rotation (`rev_x`, `pos_z`, `pos_y`, `brim_width: 0`). Output: 12,433 extrusions across 352 layers, belt header present; mapping every extrusion back to bed frame yields `[118.125, 98.160, 0.159]..[137.875, 157.982, 39.982]` against centered `[118, 98, 0]..[138, 158, 40]` (**max outside error = `0.0000 mm`**, well within 0.5 mm).
+- **Remaining gate before closing:** `cua-driver 0.38.0` is installed and passes `health_report`, and `orca-slicer.exe` starts and loads the IdeaFormer IR3 V2 preset cleanly, but this command session currently has `EnumWindows = 0` visible top-level windows (locked/non-interactive desktop). Ticket stays `in-progress` until the GUI screenshots (`01-belt-preset-plate.png`, `02-belt-tilt-view.png`, `03-belt-gcode-preview.png`) are captured in an unlocked desktop session.
