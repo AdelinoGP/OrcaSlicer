@@ -299,8 +299,12 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   5/5 green (copy offset, primary, non-identity map refusal, mirror, Span refusal); bundled
   `pnp_cli.exe` slices `imex_copy_2tool.3mf` with `SET_PRINT_MODE MODE=COPY01` before `T0`/`T1`;
   `xmake build -j2 OrcaSlicer_app_gui` and `xmake test` 7/7 green (`725` Catch2 assertions in
-  `147` `[IMEX]` cases). Startup capture with `Xplorer IDEX 0.4 nozzle` in `assets/09/`;
-  3D OpenGL canvas & interactive click-through are recorded as isolated-desktop gaps.
+  `147` `[IMEX]` cases, `1,139` in `pnp_config_translator_tests`). Live interactive walkthrough via
+  `cua-driver` caught and fixed two `PnpConfigTranslator.cpp` vector-truncation bugs (`imex_mode_*`
+  / `printer_extruder_id` and `printable_area`), and verified Prepare zones/ghosts/IMEX Arrange,
+  Printer Settings → Multimaterial mode editor, and live `pnp_cli` Mirror-mode slicing (`SET_PRINT_MODE
+  MODE=MIRROR`, alternating `T0`/`T1` mirrored toolpaths in Preview) with all 3 screenshots in
+  `assets/09/` and zero open gaps.
 
 ## Out of scope
 
