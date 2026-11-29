@@ -292,6 +292,16 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   had already landed. Found on the way: a bare `xmake -j2` is a
   no-op on Windows, and the build-tree `resources/` copy never refreshes.
 
+- [IMEX / iXex multi-gantry support](tickets/09-imex.md): backend P1.0–P1.3 landed in
+  `pinch_n_print_cli` (`a72bf524`, submodule bump `a5ee18a8b4`, staged via `xmake pnp`) and the
+  fork's C++/GUI half of upstream PR #13086 (`aa14598e32`) landed as `c15df4f1e7`. All 9 P1.1
+  keys appear in `pnp_cli module config-schema`; `cargo test -p slicer-runtime --test e2e imex`
+  5/5 green (copy offset, primary, non-identity map refusal, mirror, Span refusal); bundled
+  `pnp_cli.exe` slices `imex_copy_2tool.3mf` with `SET_PRINT_MODE MODE=COPY01` before `T0`/`T1`;
+  `xmake build -j2 OrcaSlicer_app_gui` and `xmake test` 7/7 green (`725` Catch2 assertions in
+  `147` `[IMEX]` cases). Startup capture with `Xplorer IDEX 0.4 nozzle` in `assets/09/`;
+  3D OpenGL canvas & interactive click-through are recorded as isolated-desktop gaps.
+
 ## Out of scope
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries
