@@ -106,6 +106,22 @@ partial) and 3 additions. **2 rejected, 6 deferred** to the new
      was written (the newest in `CrashDumps` dates from 2026-11-26).
   4. The build-tree `resources/` copy was stale again (ticket 13's finding):
      `bambu_filament_ids.json` was copied in by hand before the run.
+- **Second walkthrough, dark theme on Windows** (`f7f0c82abb`): H2D preset, `dark_color_mode=1`.
+  1. Prepare's Left/Right Nozzle title chips render on the dark card. Before the pick they were
+     `*wxWHITE` on Windows ([02](../assets/15/02-dark-extruder-cards.png)).
+  2. Preferences → Enable dark Mode off, live: the chips turn white with grey labels
+     ([03](../assets/15/03-light-after-live-switch.png)).
+  3. Back on, live: the chips turn dark again ([04](../assets/15/04-dark-after-live-switch.png)).
+     This is the `Sidebar::sys_color_changed` re-apply the pick adds.
+  4. The Device tab printer picker opens and renders dark. "My Device" lists no stale entries
+     ([05](../assets/15/05-printer-picker-no-seeded-lan.png)). This datadir was copied after
+     run 1 had already erased the seeded entries, so the picker is not separate evidence of
+     the erase. The popup only opens for a real OS-pointer hover plus click
+     (`cua-driver` desktop scope); a synthetic window click does not open it.
+  5. Exit is clean, with no new crash dump. The log has three
+     `PartPlate::calc_exclude_triangles: Unable to create exclude triangles` errors on the H2D
+     plate. No ticket 15 pick touches `PartPlate`, so they are not attributed here; they were
+     not checked against a pre-change build.
 
 ### Gaps
 
@@ -113,10 +129,8 @@ partial) and 3 additions. **2 rejected, 6 deferred** to the new
   translation on live MQTT/print traffic (unit-tested only), the AMS type combo, the dev-mode
   dialog latch, the cloud-connect LAN reselect, Moonraker bind-by-address, the printer-switch
   crash, and AMS-sync slot persistence across a real restart.
-- **Dark-theme chips (`f7f0c82abb`)** were not walked through in dark mode on Windows. macOS is
-  unverifiable here.
-- **The printer picker popup** did not open from a synthetic click, so the bind list is not
-  captured (ticket 13 captured it on the same plug-in).
+- **Dark theme:** the `SelectMachine` timelapse-storage popup and the HMS / firmware panels were
+  not opened (they need a selected printer). macOS is unverifiable here.
 - Found, not fixed: on Windows, `AppConfig::load` does `total_string.substr(last_pos+2)` after
   the final `}`. A conf that ends at `}` with no trailing checksum line therefore aborts startup
   with "invalid string position". The code dates from the BambuStudio import (`1555904bef`)

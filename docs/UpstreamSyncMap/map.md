@@ -334,7 +334,8 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   out to be upstream PRs #15111/#15134/#15147. Their device-isolation, access-code and Moonraker
   auth follow-ons cannot land without #15111's agent mode, so they graduate to ticket 16.
   7/7 green. The walkthrough covered startup with access-less saved LAN printers, a Device tab
-  with no auto-connect, and a clean exit. No hardware.
+  with no auto-connect, the Windows dark-theme chips including live switches, the printer
+  picker, and a clean exit. No hardware.
 
 ## Out of scope
 
