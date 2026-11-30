@@ -9,6 +9,7 @@
 
 #include "PnpBackend.hpp"
 #include "PnpModelExport.hpp"
+#include "PnpPluginManager.hpp"
 #include "PnpProgress.hpp"
 #include "PnpConfigTranslator.hpp"
 #include "PnpConfigWarningsLog.hpp"
@@ -532,6 +533,12 @@ void PnpSlicingProcess::run_pnp_cli(const SliceJob &job)
 		// immediately, because /dev/null reads EOF at once.
 		"--cancel-on-stdin-eof",
 	};
+	// Ticket 11 (P3.7): pass verified installed Wasm plugin bundles to pnp_cli.
+	// Modified or Invalid bundles are excluded by pnp_active_installed_plugin_dirs().
+	for (const auto &plugin_dir : pnp_active_installed_plugin_dirs(pnp_default_plugins_root())) {
+		args.push_back("--module-dir");
+		args.push_back(plugin_dir.string());
+	}
 	// F14: pass the single rendered source PNG; pnp resizes/transcodes it per
 	// the `thumbnails` config key. Empty path = no thumbnail for this slice.
 	if (!job.thumbnail_path.empty()) {

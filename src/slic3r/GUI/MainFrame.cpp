@@ -42,6 +42,7 @@
 // BBS
 #include "PartPlate.hpp"
 #include "Preferences.hpp"
+#include "PnpPluginDialog.hpp"
 #include "Widgets/ProgressDialog.hpp"
 #include "BindDialog.hpp"
 #include "../Utils/MacDarkMode.hpp"
@@ -2557,6 +2558,13 @@ static wxMenu* generate_help_menu()
     // Open Config Folder
     append_menu_item(helpMenu, wxID_ANY, _L("Show Configuration Folder"), _L("Show Configuration Folder"),
         [](wxCommandEvent&) { Slic3r::GUI::desktop_open_datadir_folder(); });
+
+    // Wasm Plugins Manager (UpstreamSyncMap ticket 11)
+    append_menu_item(helpMenu, wxID_ANY, _L("Plugins..."), _L("Manage installed Wasm plugins and open plugin pages"),
+        [](wxCommandEvent&) {
+            PnpPluginDialog dlg(wxGetApp().mainframe);
+            dlg.ShowModal();
+        });
 
     helpMenu->AppendSeparator();
 

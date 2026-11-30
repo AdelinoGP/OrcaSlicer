@@ -1318,9 +1318,11 @@ target("pnp_runtime_tests")
               "tests/pnp/test_pnp_support_preview.cpp",
               "tests/pnp/test_pnp_model_sidecar.cpp",
               "tests/pnp/test_pnp_backup_path.cpp",
+              "tests/pnp/test_pnp_plugins.cpp",
               "src/slic3r/GUI/PnpProgress.cpp",
               "src/slic3r/GUI/PnpConfigWarningsLog.cpp",
               "src/slic3r/GUI/PnpModelSidecar.cpp",
+              "src/slic3r/GUI/PnpPluginManager.cpp",
               -- the sidecar merge guards the merged config through the pure
               -- translator (schema guard); no GUI code is pulled in by it
               "src/slic3r/GUI/PnpConfigTranslator.cpp",
