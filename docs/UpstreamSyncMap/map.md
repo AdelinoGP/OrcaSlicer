@@ -130,6 +130,11 @@ The docs are honest about behaviour changes, not just fixes:
   and it hot-reloads without a restart. The Device tab, AMS mapping, send checks and print
   options follow upstream's July resync (`edab1c0dc1`). Projects saved by this build carry
   `02.08.01.55`, so an older fork build will see them as coming from a newer version.
+- Bambu printers and the AMS receive Bambu's own filament ids again. Ticket 03's profile
+  snapshot brought upstream's content-addressed ids (`GFA00` → `OFoiVqVM`); until ticket 15
+  (`4aa0e1d60b`) nothing translated them at the printer boundary.
+- Filaments an AMS sync put in the slots stay there after a restart (`913c622574`, partial).
+  A cloud reconnect no longer drops the session of a LAN Bambu printer (`a8a597c6d5`).
 - A 23rd UI language appears: **Basque (Euskara)**, listed in Preferences → Language. It arrives
   with the upstream catalog snapshot and upstream's own opt-in (`f894d08881`).
 
@@ -157,7 +162,8 @@ The docs are honest about behaviour changes, not just fixes:
 
 - **Six PRs, not one.** Every ticket is assigned:
   - **A — profiles:** ticket 03.
-  - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15. One PR because each is a small,
+  - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15. Ticket 16 is a grilling and has
+    no PR until it decides. One PR because each is a small,
     independently revertable commit; the translation snapshot rides along as its own commit.
   - **C — CAD:** ticket 14, because +45,608 lines needs its own review.
   - **D / E / F — IMEX, belt, plugins:** tickets 09, 10, 11. Each is a feature with a backend
@@ -187,6 +193,7 @@ The docs are honest about behaviour changes, not just fixes:
 | 13 | [DeviceCore / printer agent](tickets/13-devicecore.md) | — | 1 PR (52) |
 | 14 | [Design / CAD](tickets/14-design-cad.md) | — | 265 |
 | 15 | [DeviceCore follow-ups — agent isolation and later device fixes](tickets/15-devicecore-follow-ups.md) | 13 | 18 |
+| 16 | [Printer-agent UI series — agent mode, access codes, per-agent devices](tickets/16-printer-agent-series.md) | 15 | 3 PRs + 4 |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -318,6 +325,17 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   in `assets/11/` including `; PLUGIN-STAMP` at line 139 of GUI-sliced G-code; dropped Python
   capabilities and the 4 ticket-13 handover commits recorded as rejected (substrate absent).
 
+- [DeviceCore follow-ups — agent isolation and later device fixes](tickets/15-devicecore-follow-ups.md):
+  13 commits landed (`9ace75112a`..`4ae0d50143`), 2 rejected, 6 deferred. The key find:
+  `4aa0e1d60b` closes a **ticket 03 regression**. The profile snapshot shipped content-addressed
+  filament ids without the Bambu translation, so printers and the AMS got Orca ids. Two later
+  translator fixes (`506dd497db`, `a3e4841796`) were added, plus `32b1e69fdd`
+  (`AppConfig::set` with a string literal stored `"true"`). The "agent-isolation series" turned
+  out to be upstream PRs #15111/#15134/#15147. Their device-isolation, access-code and Moonraker
+  auth follow-ons cannot land without #15111's agent mode, so they graduate to ticket 16.
+  7/7 green. The walkthrough covered startup with access-less saved LAN printers, a Device tab
+  with no auto-connect, and a clean exit. No hardware.
+
 ## Out of scope
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries
@@ -330,3 +348,7 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   `OrcaSlicer_app_gui` by name. Second, `after_build` copies `resources/` into the build tree
   only when it is absent, so the copy goes stale. Neither is an upstream pick; both are
   fork-local build fixes for a separate effort.
+- `AppConfig::load` on Windows aborts with "invalid string position" when the conf ends at `}`
+  with no trailing line (`substr(last_pos+2)`). Found by [ticket 15](tickets/15-devicecore-follow-ups.md#gaps)
+  while hand-editing a fixture. The code dates from the BambuStudio import and is unchanged at
+  upstream head, so it is not an upstream pick.

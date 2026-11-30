@@ -239,11 +239,39 @@ The 49 non-merge DeviceCore/DeviceTab-path commits outside the PR:
 | Disposition | SHAs |
 |---|---|
 | Ticket 11 (rejected — substrate absent) | `ecddf3d18f`, `dfd3444ae7`, `ff96cce7c3`, `a5413efc37` (Python plugins / lifecycle events / Python printer-agent infrastructure; Wasm-only host does not adopt Python or C++ lifecycle events) |
-| Ticket 15 (agent isolation) | `1534268183`, `159e577543`, `38f5c84e7f`, `aae83220f1`, `e9d421050e`, `4aa0e1d60b` |
-| Ticket 15 (later device fixes) | `176bb6062f`, `a5be8075e9`, `b86501cd3c`, `96d7742974`, `a8a597c6d5`, `188782518d`, `de3af0b7de`, `913c622574`, `a5210459ee`, `b6ca378b23`, `f7f0c82abb` (plus `8d528b2a8f` from the deferred list) |
+| Ticket 15 (dispositioned below) | `1534268183`, `159e577543`, `38f5c84e7f`, `aae83220f1`, `e9d421050e`, `4aa0e1d60b`, `176bb6062f`, `a5be8075e9`, `b86501cd3c`, `96d7742974`, `a8a597c6d5`, `188782518d`, `de3af0b7de`, `913c622574`, `a5210459ee`, `b6ca378b23`, `f7f0c82abb`, `8d528b2a8f` |
 | Already landed | `27cafaa06c` (ticket 06, `c30bb752f2`) |
 | Deferred, not DeviceCore features | `66b300987b` lazy-loaded panels, `71bb400e46` multi-variant, `63044b7661` layout inspector, `d6cb667b89` localization refactor, `eb5b9a77b9` string improvements, `23bd320076` two bugs + warnings |
 | Rejected, no behaviour change | Header/include/warning sweeps: `1a5f91d727`, `84657ff11e`, `4895bc03b4`, `73d32d4791`, `23546e71ce`, `6639a32b0c`, `6cd5feed79`, `30902561c0`, `9cb9f9694f`, `59acdedd06`, `e7ca4fb87e`, `d127db4d99`, `f18eb21b82`, `0f5891f25d`, `eebc82cc95`, `0b6bbd85bd`, `fcf6f0a3a5`, `36740ffdd8`, `1e4b48c548`, `524fd5e9c0`; plus `e821665e4b` (Claude PO tool) |
+
+### Ticket 15 — DeviceCore follow-ups
+
+All 18 candidates were measured against `pnp/main` after ticket 13, then re-measured after each
+landing. Three commits outside the list were added: the two direct follow-ups of `4aa0e1d60b`, without
+which its translation is incomplete, and `32b1e69fdd`, which `913c622574`'s test needs.
+
+| SHA | Disposition | Landed as | Source | Note |
+|---|---|---|---|---|
+| `f7f0c82abb` | Adopted | `9ace75112a` | CLEAN | Dark-theme backgrounds. **Not** `__APPLE__`-only as ticket 15 assumed: the `Plater.cpp` chip colours, the `SelectMachine.cpp` timelapse popup and the `sys_color_changed` re-apply also run on Windows |
+| `176bb6062f` | Adopted | `18080919c9` | CLEAN | Startup use-after-free iterating `m_local_machines` while erasing |
+| `b86501cd3c` | Adopted | `b31e580216` | CLEAN | `unsigned_studio` dialog latched once per connection episode |
+| `8d528b2a8f` | Adopted | `37018ee7fb` | CLEAN | No `set_user_selected_machine` from the subscribe-retry path |
+| `a5be8075e9` | Adopted | `b0a1348e9a` | CLEAN | `load_last_machine` uses cloud machines and the remembered one; no arbitrary LAN auto-connect |
+| `a5210459ee` | Adopted (hand-port) | `feffa5f3a9` | CONFLICT | AMS firmware map ordered; context-only conflict on the fork's "Orca: unordered" comments |
+| `188782518d` | Adopted (hand-port) | `86ab0703a7` | CONFLICT | Moonraker `bind_detect` uses the entered address. The C11 fallback is limited to Bambu by checking the printer agent active at insert, not `MachineObject::printer_agent_id`, which comes from `159e577543` and is absent here |
+| `a8a597c6d5` | Adopted (hand-port) | `792ecef383` | CONFLICT | `reselect_cloud_machine()` skips LAN printers. Only the insertion point conflicted (`get_my_machine_list` takes no agent id here) |
+| `4aa0e1d60b` | Adopted (hand-port) | `3b8ea74b88` | CONFLICT | **Closes a ticket 03 regression.** Ticket 03's profile snapshot brought content-addressed ids (`Bambu PLA Basic @base` went from `GFA00` to `OFoiVqVM`) without this translation. `bambu_filament_ids.json` is taken at head `808dd7dff8`, and the translation is added to the fork's five `start_*` bodies (upstream uses a `dispatch_start` template). Omitted: `ColorDecomposeSupport.cpp` (absent), `scripts/`, the CI workflow, and `docs/HLSD` |
+| `506dd497db` | Adopted (added) | `21a4c171f6` | CONFLICT | H2C nozzle-rack keys `cate` / `fila_id` added to the rewrite. Include-only conflict |
+| `a3e4841796` | Adopted (added) | `84305227fa` | CONFLICT | Colour-code lookup falls back to the Bambu id. Include-only conflict |
+| `913c622574` | Partial | `fb534fde5b` | CONFLICT | Only the "keep AMS-synced filaments" half (`install_slot_filaments` and its test). The remember-last-printer half needs `159e577543` → ticket 16 |
+| `32b1e69fdd` | Adopted (added, prerequisite) | `4ae0d50143` | CLEAN (source) | `AppConfig::set(section, key, const char*)` and a section-scoped `get_bool`. Without the overload, a string literal binds to the `bool` overload and is stored as `"true"`; the ported `913c622574` test exposed this. Here every production literal passed to the 3-argument `set` is `"true"`, so no stored value changes. Test cases ported; `test_shortcuts.cpp` is absent here |
+| `1534268183` | Rejected — substrate absent | — | CONFLICT | Branch commit of #15111. It wires Python `plugin_mgr` callbacks (ticket 11 rejected these), and its swap reset needs #15111 |
+| `38f5c84e7f` | Rejected — superseded | — | CONFLICT | #15111 branch twin of `a5be8075e9` (already landed). Its only difference is #15111's "no first-machine fallback" |
+| `aae83220f1`, `e9d421050e` | Deferred → ticket 16 | — | CLEAN / CONFLICT | #15134 access-code merge. Changes persisted behaviour, and its device-tab hunks need `use_printer_agents` |
+| `159e577543` | Deferred → ticket 16 | — | CONFLICT | #15147 per-agent isolation. Needs #15111's `set_live_printer_agent` / `clear_other_devices` and an AppConfig `local_machines` migration |
+| `de3af0b7de` | Deferred → ticket 16 | — | CONFLICT | Moonraker trusted-client auth. Built on #15134/#15147; the `88888888` defect is present here (read from the code, not reproduced) |
+| `b6ca378b23` | Deferred → ticket 16 | — | CONFLICT | Qidi Box mapping, needs agent mode |
+| `96d7742974` | Deferred → ticket 16 | — | CONFLICT | Per-printer CA, extends the #15147 `local_machines` schema |
 
 ## Deferred — named, not applicability-checked, no ticket
 
