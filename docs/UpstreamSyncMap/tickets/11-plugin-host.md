@@ -1,8 +1,8 @@
 ---
 title: Plugin host (Wasm re-qualification)
-status: open
+status: closed
 type: implementation
-assignee: ""
+assignee: "antigravity-agent"
 blocked-by: []
 ---
 
@@ -94,3 +94,88 @@ the plugin host to exist. Each touches `src/slic3r/plugin/**`, `LifecycleEvents.
 
 If the Wasm host does not adopt lifecycle events, record these four as rejected (substrate absent)
 when this ticket closes.
+
+## Answer (2026-11-29)
+
+Implemented the Wasm-only plugin host and HTML page surface specified in
+[ticket 12's P3.1–P3.7](../assets/12/pnp-prerequisites.md#p3--plugin-host-feeds-ticket-11). **No
+Python or pybind11 runtime was added** (`conan/conanfile.py` and `xmake.lua` contain no Python or
+pybind11 target; `build/windows/x64/release/` ships zero Python DLLs).
+
+### Commits
+
+- **Backend (`pinch_n_print_cli`, `e5da8dca`, submodule bump `b657ad379f`, staged via `xmake pnp`):**
+  - Added WIT package `slicer:plugin-pages@1.0.0` (`crates/slicer-schema/wit/deps/plugin-pages/plugin-pages.wit`)
+    and `slicer:root/gcode-postprocess-plugin` world (`crates/slicer-schema/wit/root.wit`).
+  - Added host-side `call_plugin_page_data` in `crates/slicer-wasm-host/src/plugin_pages.rs` with v1
+    caps (64 KiB request, 1 MiB response; over-cap is a hard error, not a truncation).
+  - Extended `crates/slicer-scheduler/src/manifest.rs` with `[[pages]]` parsing/validation
+    (non-empty `name`/`title`/`entry`, duplicate page refusal, relative `pages/*.html` & symlink
+    checks), explicit missing-`[stage]` diagnostics, and `.pnp-audit.json` SHA-256 bundle audit
+    verification (`LoadErrorKind::AuditModified`, while search-path modules without an audit record
+    remain unverified and runnable).
+  - Fixed sequential filter-chain ordering in `crates/slicer-scheduler/src/dag.rs` so multiple
+    `PostPass::GCodePostProcess` / `PostPass::TextPostProcess` modules reading & writing `GCodeIR`
+    chain cleanly (core modules first, then lexical by ID) instead of triggering a false 2-cycle.
+  - Added `pnp_cli plugin page-data` in `crates/pnp-cli/src/plugin_cmd.rs` (exact JSON stdout,
+    manifest-first `--page` validation, `--request -` stdin support for payloads > Windows CLI cap).
+  - Added acceptance fixtures `crates/slicer-runtime/tests/fixtures/plugin/gcode_stamp/` (compiled
+    30.5 KB dual-export `plugin.wasm` + `pages/status.{html,js,css}`) and `broken_manifest/`, plus
+    `crates/slicer-runtime/tests/plugin_acceptance_tdd.rs`.
+- **Fork (`Orca(pnp_gui)`, `f764343412`):**
+  - Added `src/slic3r/GUI/PnpPluginManager.{hpp,cpp}`: discovery of `<data_dir>/plugins/` (Installed)
+    and `SLICER_MODULE_PATH` (SearchPath / Unverified), atomic staging install with OpenSSL EVP
+    SHA-256 `.pnp-audit.json` recording (no partial install), tamper detection (`Modified` refused),
+    malformed-manifest refusal (`Invalid`), and uninstall.
+  - Added `src/slic3r/GUI/PnpPluginDialog.{hpp,cpp}`: **Help → Plugins...** (`MainFrame.cpp`)
+    manager dialog listing discovered plugins with status/diagnostics and **Install from Folder... /
+    Uninstall / Open Page... / Refresh**, plus `PnpPluginPageDialog` hosting `wxWebView` on an
+    isolated local origin (`https://pnp-plugin.local/` via WebView2 virtual host mapping) with
+    strict CSP (`default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src
+    'self' data:; connect-src 'none'`) and the single read-only
+    `window.pnpPlugin.pageData(pageId, request) -> Promise<string>` bridge backed by
+    `pnp_cli plugin page-data`.
+  - Wired `PnpSlicingProcess.cpp` to pass `--module-dir` for every `Verified` installed plugin
+    bundle (excluding `Modified` and `Invalid` bundles).
+  - Added 28 Catch2 assertions in `tests/pnp/test_pnp_plugins.cpp` (`pnp_runtime_tests`).
+
+### Dropped upstream capabilities & ticket-13 handover
+
+| Upstream item | Disposition | Reason |
+|---|---|---|
+| `pages` (Python) | Dropped / replaced | Python runtime excluded (P3.1); replaced by manifest-declared local HTML pages + `window.pnpPlugin.pageData` bridge (P3.5–P3.6). |
+| `script` | Dropped | Python-bound capability; no Python runtime in fork (P3.1). |
+| `printerAgent` | Dropped | Python/plugin-host agent capability; no Python runtime or `LifecycleEvents` host (P3.1). |
+| `slicingPipeline` | Dropped / replaced | Upstream hooks fire in `Print::process` (an empty stub here) via Python; replaced by `PostPass::GCodePostProcess` Wasm modules (P3.2, P3.4). Geometry-in plugin stages are deferred. |
+| `ecddf3d18f` (Python Plugins) | Rejected (substrate absent) | Superseded by P3.1 Wasm-only decision. |
+| `dfd3444ae7` (Lifecycle events API) | Rejected (substrate absent) | Wasm host does not adopt Python/C++ lifecycle events. |
+| `ff96cce7c3` (Lifecycle contract for printer connection) | Rejected (substrate absent) | Follows on from `dfd3444ae7`. |
+| `a5413efc37` (Printer-agent infrastructure) | Rejected (substrate absent) | Depends on `PluginManager` / `PrinterAgentPluginCapability`. |
+
+## Verification
+
+- `cargo test -p slicer-runtime --test plugin_acceptance_tdd`: **7/7 passed** (G-code stamp
+  chaining with built-in emitter + byte-identical stripped baseline, exact `page-data` JSON,
+  missing page exit 1, 64 KiB request cap exit 1, duplicate page refusal, SHA-256 tamper `modified`
+  refusal, missing `[stage]` refusal).
+- `cargo test -p slicer-scheduler`: all unit/contract/integration/stage-order suites passed (0 failed).
+- `xmake pnp`: staged `pinch_n_print_cli/target/dist/developer` (`pnp_cli.exe` + 24 modules);
+  live smoke check of `pnp_cli.exe plugin page-data` returned exact fixture JSON.
+- `xmake build -j2 OrcaSlicer_app_gui`: green, bundled staged `pnp_cli.exe`.
+- `xmake test`: **7/7 suites passed** (`pnp_runtime_tests` includes 28 new `[plugins]` assertions).
+- Live GUI walkthrough via `cua-driver` (zero open gaps):
+  - `assets/11/01-plugins-dialog-list-and-invalid-refusal.png`: **Help → Plugins...** lists
+    `Broken Plugin (missing stage)` (`Invalid`), `G-code Stamp` (`Verified`), and
+    `G-code Stamp (Tampered)` (`Modified`), with `Diagnostic (REFUSED): missing required manifest
+    section '[stage]'` and `Open Page...` disabled.
+  - `assets/11/02-plugin-modified-audit-refusal.png`: selecting/invoking `G-code Stamp (Tampered)`
+    shows `Status: Modified` and `Diagnostic (REFUSED): installed plugin bundle is modified:
+    SHA-256 mismatch for 'plugin.wasm'`, refusing to open.
+  - `assets/11/03-plugin-page-live-bridge.png`: opening `G-code Stamp` → `Stamp status` renders
+    `https://pnp-plugin.local/pages/status.html` with `Verified bridge response:
+    stage=PostPass::GCodePostProcess, stamp_count=1` and the live JSON payload from
+    `pnp_cli plugin page-data`.
+  - `assets/11/04-sliced-preview-with-plugin-stamp.png`: slicing `20mmbox-CRLF.stl` in the GUI with
+    all three plugins present in `<data_dir>/plugins/` ran only the `Verified` `com.pnp.gcode-stamp`
+    bundle, rendered the 199-layer Preview (`2.20 m / 6.57 g`), and emitted `; PLUGIN-STAMP` once
+    at line 139 immediately after `;LAYER_CHANGE` (line 138) in the temp G-code output.

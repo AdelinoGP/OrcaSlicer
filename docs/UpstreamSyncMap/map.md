@@ -305,6 +305,18 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   Printer Settings → Multimaterial mode editor, and live `pnp_cli` Mirror-mode slicing (`SET_PRINT_MODE
   MODE=MIRROR`, alternating `T0`/`T1` mirrored toolpaths in Preview) with all 3 screenshots in
   `assets/09/` and zero open gaps.
+- [Plugin host (Wasm re-qualification)](tickets/11-plugin-host.md): **no Python / no pybind11**
+  (0 hits in build/shipped tree). Backend P3.1–P3.7 landed in `pinch_n_print_cli` (`e5da8dca`,
+  submodule bump `b657ad379f`, staged via `xmake pnp`): `slicer:plugin-pages@1.0.0` WIT package,
+  `pnp_cli plugin page-data` verb (64 KiB / 1 MiB caps, exact JSON stdout), `[[pages]]` validation,
+  `.pnp-audit.json` SHA-256 verification, sequential `GCodePostProcess` filter-chain DAG fix, and
+  `gcode_stamp/` + `broken_manifest/` fixtures (`plugin_acceptance_tdd` 7/7 green). Fork half
+  landed as `f764343412` (`PnpPluginManager`, `PnpPluginDialog`, sandboxed `wxWebView` page host on
+  `https://pnp-plugin.local/` with strict CSP and `window.pnpPlugin.pageData` bridge, Help →
+  Plugins..., `PnpSlicingProcess` verified-plugin wiring, 28 Catch2 assertions). `xmake build -j2
+  OrcaSlicer_app_gui` and `xmake test` 7/7 green; live GUI walkthrough verified all 4 screenshots
+  in `assets/11/` including `; PLUGIN-STAMP` at line 139 of GUI-sliced G-code; dropped Python
+  capabilities and the 4 ticket-13 handover commits recorded as rejected (substrate absent).
 
 ## Out of scope
 
