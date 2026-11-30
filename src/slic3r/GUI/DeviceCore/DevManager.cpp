@@ -10,6 +10,7 @@
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/Plater.hpp"
+#include "slic3r/Utils/NetworkAgentFactory.hpp"
 
 #include "libslic3r/Time.hpp"
 
@@ -371,10 +372,15 @@ namespace Slic3r
             obj = new MachineObject(this, m_agent, machine.dev_name, machine.dev_id, machine.dev_ip);
             localMachineList.insert(std::make_pair(machine.dev_id, obj));
         }
-        if (machine.printer_type.empty())
-            obj->printer_type = _parse_printer_type("C11");
-        else
+        // Only Bambu printers use the C11 fallback. Other agents may not report a model,
+        // so leave their existing model unchanged when none is provided.
+        // Orca fork: no per-device printer_agent_id here (159e577543 is unpicked), so the
+        // owning agent is the one active at insert time, as upstream records it.
+        if (!machine.printer_type.empty())
             obj->printer_type = _parse_printer_type(machine.printer_type);
+        else if (m_agent && m_agent->get_printer_agent() &&
+                 m_agent->get_printer_agent()->get_agent_info().id == BBL_PRINTER_AGENT_ID)
+            obj->printer_type = _parse_printer_type("C11");
         obj->dev_connection_type = connection_type == "farm" ? "lan":connection_type;
         obj->bind_state          = connection_type == "farm" ? "free":bind_state;
         obj->bind_sec_link = "secure";
