@@ -373,6 +373,19 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   experimental-CAD preference plus an xmake `slic3r_cad` option. Port `McpControl` as-is; it is a
   stub on Windows.
 
+- [CAD document model and 3MF recipe round-trip](tickets/19-cad-document-model.md): **OCCT 7.6.0 →
+  8.0.1** and `src/libslic3r/CAD` landed. The bump is a *recipe port*, not a ConanCenter swap:
+  center's 8.0.1 recipe requires `tcl/8.6.10` even with `with_tk=False` and tcl cannot build under
+  VS 18 2026, so the fork recipe moved to 8.0.1 (tcl dropped, Draw off, #17720's seam-pcurve patch
+  applied), with `freetype` 2.12.1 → 2.13.2 and `rapidjson/1.1.0` newly unconditional in the lock;
+  OCCT built from source because the only Windows static binary is `with_tk=True`. 16 CAD files
+  taken at `808dd7dff8`; `Model::cad_recipe` plus `Metadata/orca_cad.bin` (1 GiB cap) and the
+  legacy `SnapOrca_cad.bin` read are the whole `Model`/`bbs_3mf` surface. `slvs` moved onto
+  `libslic3r`, and `licenses/SLVS.txt` now ships in all four layouts. New headless `[Step]` cases
+  import a chamfered plate and a cone as closed solids — upstream's `test_step.cpp` cannot compile
+  before ticket 23, so this is the bump's repeatable geometry evidence. `xmake test` 7/7 (649
+  cases, 91,373 assertions); GUI walkthrough in `assets/19/`.
+
 ## Out of scope
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries

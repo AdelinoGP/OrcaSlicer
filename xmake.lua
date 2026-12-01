@@ -645,7 +645,7 @@ target("libslic3r")
 
     -- vendored static deps (public include dirs propagate from each target)
     add_deps("admesh", "clipper", "Clipper2", "glu-libtess", "mcut",
-        "miniz", "qoi", "semver", "libslic3r_cgal")
+        "miniz", "qoi", "semver", "libslic3r_cgal", "slvs")
 
     -- direct conan deps (mirrors src/libslic3r/CMakeLists.txt link list;
     -- freetype/tcl arrive via the opencascade closure)
@@ -1290,8 +1290,6 @@ target(suite .. "_tests")
         -- commented out in tests/libslic3r/CMakeLists.txt:29 — it exercises
         -- sla::RasterBase, and SLA is removed from this fork
         remove_files("tests/libslic3r/test_png_io.cpp")
-        -- test_slvs_smoke.cpp proves the vendored solver (ticket 14)
-        add_deps("slvs")
     end
     add_rules("pnp.test", "pnp.conan.dlls")
     add_deps("libslic3r", "Catch2WithMain")

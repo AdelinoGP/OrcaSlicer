@@ -18,7 +18,7 @@
 # them; nearest-upstream otherwise, gated on behavior/tests:
 #   exact:   wxwidgets 3.3.2, boost 1.84.0, eigen 5.0.1, cereal 1.3.0,
 #            draco 1.5.7, qhull 8.0.2, glfw 3.4, cgal 5.6.3, libnoise 1.0.0,
-#            opencascade 7.6.0, freetype 2.12.1, openssl 1.1.1w, expat 2.8.2*
+#            opencascade 8.0.1, freetype 2.13.2, openssl 1.1.1w, expat 2.8.2*
 #   nearest: libcurl 7.86.0 (pin 7.75.0), onetbb 2021.7.0 (pin 2021.5.0),
 #            opencv 4.5.5 (pin 4.6.0), nlopt 2.9.1 (pin 2.5.0; 2.7.1 exists on
 #            center but its CMakeLists is rejected by CMake 4)
@@ -167,8 +167,12 @@ class OrcaPnpDeps(ConanFile):
         self.requires("expat/2.8.2")
         # nanosvg: NOT from center — the code needs nsvgRasterizeXY() from the
         # SoftFever fork, vendored at deps_src/nanosvg (header-only)
-        self.requires("opencascade/7.6.0")
-        self.requires("freetype/2.12.1")
+        # OCCT 8.0.1 (UpstreamSyncMap ticket 17): the head CAD code catches
+        # std::exception, which OCCT 7.6's Standard_Failure is not. The repo
+        # recipe is ConanCenter's 8.0.1 with tcl/tk removed (Draw disabled).
+        # freetype moves 2.12.1 -> 2.13.2 because 8.0.1 requires >=2.13.2.
+        self.requires("opencascade/8.0.1")
+        self.requires("freetype/2.13.2")
         self.requires("openssl/1.1.1w")
         self.requires("libcurl/7.86.0")
         self.requires("onetbb/2021.7.0")

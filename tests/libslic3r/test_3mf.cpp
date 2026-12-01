@@ -1275,3 +1275,144 @@ TEST_CASE("3MF XML entries declaring more than an int can hold fail to load", "[
         CHECK_FALSE(parser.check_3mf_from_prusa(path));
     }
 }
+
+// The CAD recipe is opaque bytes (CadDocument::serialize_recipe()) carried in
+// Metadata/orca_cad.bin. A project must come back with the same bytes, including
+// the NULs a cereal BinaryOutputArchive writes -- a trimmed or text read would
+// pass a naive compare and still corrupt the feature tree.
+static std::string make_recipe_blob()
+{
+    std::string recipe = "recipe";
+    recipe.push_back('\0');
+    recipe += std::string("\x01\x02\xff", 3);
+    recipe += " end";
+    return recipe;
+}
+
+static bool write_cad_project(const std::string& path, const std::string& recipe)
+{
+    Model model;
+    if (!load_stl((std::string(TEST_DATA_DIR) + "/test_3mf/Prusa.stl").c_str(), &model))
+        return false;
+    model.add_default_instances();
+    model.cad_recipe = recipe;
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    StoreParams params;
+    params.path     = path.c_str();
+    params.model    = &model;
+    params.config   = &config;
+    params.strategy = SaveStrategy::Zip64 | SaveStrategy::Silence;
+    return store_bbs_3mf(params);
+}
+
+static bool read_cad_project(const std::string& path, Model& model)
+{
+    ScopedTemporaryDir backup("orca_cad_recipe_load");
+    model.set_backup_path(backup.string());
+
+    DynamicPrintConfig config;
+    ConfigSubstitutionContext ctxt{ForwardCompatibilitySubstitutionRule::Enable};
+    PlateDataPtrs plates;
+    std::vector<Preset*> project_presets;
+    ScopeGuard cleanup([&plates, &project_presets]() {
+        release_PlateData_list(plates);
+        for (Preset* preset : project_presets)
+            delete preset;
+    });
+    bool is_bbl_3mf = false, is_orca_3mf = false;
+    Semver file_version;
+    return load_bbs_3mf(path.c_str(), &config, &ctxt, &model, &plates, &project_presets,
+                        &is_bbl_3mf, &is_orca_3mf, &file_version, nullptr,
+                        LoadStrategy::LoadModel | LoadStrategy::LoadConfig);
+}
+
+// Renames one archive entry in place. The legacy-read case cannot be produced by
+// the writer (it only ever writes the current name), so the archive is copied
+// entry by entry with the recipe renamed.
+static bool rename_zip_entry(const std::string& path, const std::string& from, const std::string& to)
+{
+    const std::string tmp = path + ".tmp";
+    mz_zip_archive src{};
+    if (!mz_zip_reader_init_file(&src, path.c_str(), 0))
+        return false;
+
+    mz_zip_archive dst{};
+    if (!mz_zip_writer_init_file(&dst, tmp.c_str(), 0)) {
+        mz_zip_reader_end(&src);
+        return false;
+    }
+
+    bool ok = true;
+    const mz_uint num = mz_zip_reader_get_num_files(&src);
+    for (mz_uint i = 0; i < num && ok; ++i) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&src, i, &st)) {
+            ok = false;
+            break;
+        }
+        std::string data(static_cast<size_t>(st.m_uncomp_size), '\0');
+        if (!data.empty() && !mz_zip_reader_extract_to_mem(&src, i, data.data(), data.size(), 0)) {
+            ok = false;
+            break;
+        }
+        const char* name = (from == st.m_filename) ? to.c_str() : st.m_filename;
+        if (!mz_zip_writer_add_mem(&dst, name, data.data(), data.size(), MZ_DEFAULT_COMPRESSION))
+            ok = false;
+    }
+
+    mz_zip_reader_end(&src);
+    if (!mz_zip_writer_finalize_archive(&dst))
+        ok = false;
+    mz_zip_writer_end(&dst);
+
+    if (ok) {
+        boost::system::error_code ec;
+        boost::filesystem::remove(path, ec);
+        boost::filesystem::rename(tmp, path, ec);
+        ok = !ec;
+    }
+    if (!ok)
+        boost::filesystem::remove(tmp);
+    return ok;
+}
+
+TEST_CASE("A CAD recipe survives a BBS 3MF round trip", "[3mf][CadDocument]")
+{
+    const std::string recipe = make_recipe_blob();
+    ScopedTemporaryDir dir("orca_cad_recipe");
+    const std::string path = (boost::filesystem::path(dir.string()) / "cad_recipe.3mf").string();
+
+    REQUIRE(write_cad_project(path, recipe));
+
+    Model loaded;
+    REQUIRE(read_cad_project(path, loaded));
+    CHECK(loaded.cad_recipe == recipe);
+}
+
+TEST_CASE("A CAD recipe written as SnapOrca_cad.bin still loads", "[3mf][CadDocument]")
+{
+    const std::string recipe = make_recipe_blob() + " legacy";
+    ScopedTemporaryDir dir("orca_cad_recipe_legacy");
+    const std::string path = (boost::filesystem::path(dir.string()) / "cad_recipe_legacy.3mf").string();
+
+    REQUIRE(write_cad_project(path, recipe));
+    REQUIRE(rename_zip_entry(path, "Metadata/orca_cad.bin", "Metadata/SnapOrca_cad.bin"));
+
+    Model loaded;
+    REQUIRE(read_cad_project(path, loaded));
+    CHECK(loaded.cad_recipe == recipe);
+}
+
+TEST_CASE("A project without a CAD recipe loads with an empty one", "[3mf][CadDocument]")
+{
+    ScopedTemporaryDir dir("orca_cad_recipe_absent");
+    const std::string path = (boost::filesystem::path(dir.string()) / "no_recipe.3mf").string();
+
+    REQUIRE(write_cad_project(path, ""));
+
+    Model loaded;
+    REQUIRE(read_cad_project(path, loaded));
+    CHECK(loaded.cad_recipe.empty());
+}
+

@@ -157,6 +157,17 @@ end
 --   ./modules   contents of the pnp dist modules/
 --
 -- Mirrors CMakeLists.txt:934-938 and src/CMakeLists.txt:295-302.
+-- GPLv3 notice for SLVS, the constraint solver behind the Design/CAD tab.
+-- Ticket 19 links libslvs into libslic3r, so the licence must travel with every
+-- shipped tree from that point on. It sits in licenses/ beside LICENSE.txt:
+-- the app's own notice is AGPL-3.0 and must not be modified to carry it.
+local function _copy_slvs_license(dest)
+    local dir = path.join(dest, "licenses")
+    os.mkdir(dir)
+    os.vcp(path.join(os.projectdir(), "deps_src", "SLVS", "LICENSE"),
+           path.join(dir, "SLVS.txt"))
+end
+
 local function _stage_windows(bin_dir, dest)
     -- Runtime libraries, then the executable by name. Deliberately NOT a
     -- *.exe glob: the build dir also holds the test suites and can hold stale
@@ -167,6 +178,7 @@ local function _stage_windows(bin_dir, dest)
     _copy_backend(bin_dir, dest)
     os.vcp(path.join(os.projectdir(), "resources"), path.join(dest, "resources"))
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"), path.join(dest, "LICENSE.txt"))
+    _copy_slvs_license(dest)
     _copy_msvc_runtime(dest)
 end
 
@@ -200,6 +212,7 @@ local function _stage_macos(bin_dir, dest)
         os.vcp(item, path.join(res_dir, path.filename(item)))
     end
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"), path.join(res_dir, "LICENSE.txt"))
+    _copy_slvs_license(res_dir)
 
     _configure_file(
         path.join(os.projectdir(), "src", "dev-utils", "platform", "osx", "Info.plist.in"),
@@ -226,6 +239,7 @@ local function _stage_linux_portable(bin_dir, dest)
     _copy_backend(bin_dir, dest)
     os.vcp(path.join(os.projectdir(), "resources"), path.join(dest, "resources"))
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"), path.join(dest, "LICENSE.txt"))
+    _copy_slvs_license(dest)
     -- CMakeLists.txt:954 stages the desktop entry under resources/applications
     -- in the non-FHS branch
     os.vcp(path.join(os.projectdir(), "src", "dev-utils", "platform", "unix",
@@ -276,6 +290,7 @@ local function _stage_linux_fhs(bin_dir, dest)
 
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"),
            path.join(share, "OrcaSlicer", "LICENSE.txt"))
+    _copy_slvs_license(res_dest)
 end
 
 -- assemble the staged tree from scratch and return its path

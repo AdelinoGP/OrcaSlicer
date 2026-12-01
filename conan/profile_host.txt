@@ -28,7 +28,7 @@ tools.cmake.cmaketoolchain:generator=Ninja
 # (deps/ exact matches). Effective because the whole graph is resolved by ONE
 # conan install of conan/conanfile.py (see ADR-0001 amendment):
 #   cgal/5.6.3 pins boost/1.83.0 + eigen/3.4.0
-#   opencascade/7.6.0 pins freetype/2.13.2
+#   opencascade/8.0.1 requires freetype/[>=2.13.2 <3]
 boost/*: boost/1.84.0
 eigen/*: eigen/5.0.1
-freetype/*: freetype/2.12.1
+freetype/*: freetype/2.13.2
