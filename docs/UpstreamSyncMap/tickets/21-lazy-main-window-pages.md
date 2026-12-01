@@ -3,7 +3,7 @@ title: Lazy main-window pages
 status: open
 type: implementation
 assignee: ""
-blocked-by: [18]
+blocked-by: [18, 25]
 ---
 
 # Lazy main-window pages
@@ -24,6 +24,9 @@ groundwork by [ticket 18](18-cad-gui-substrate.md#resolution).
   files at head.
 - It touches the calibration panels, which are a mock in this fork. Make their construction lazy
   without bringing back the generators (rule 3).
+- Blocked by [ticket 25](25-printer-agent-ui-core.md) (decided in
+  [ticket 16](16-printer-agent-series.md#resolution)) so `MainFrame::show_device` and
+  `Plater::on_tab_selection_changing` land in upstream order without a double hand-port.
 
 ## Verification
 

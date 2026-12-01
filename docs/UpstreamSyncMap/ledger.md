@@ -289,15 +289,35 @@ which its translation is incomplete, and `32b1e69fdd`, which `913c622574`'s test
 | `4aa0e1d60b` | Adopted (hand-port) | `3b8ea74b88` | CONFLICT | **Closes a ticket 03 regression.** Ticket 03's profile snapshot brought content-addressed ids (`Bambu PLA Basic @base` went from `GFA00` to `OFoiVqVM`) without this translation. `bambu_filament_ids.json` is taken at head `808dd7dff8`, and the translation is added to the fork's five `start_*` bodies (upstream uses a `dispatch_start` template). Omitted: `ColorDecomposeSupport.cpp` (absent), `scripts/`, the CI workflow, and `docs/HLSD` |
 | `506dd497db` | Adopted (added) | `21a4c171f6` | CONFLICT | H2C nozzle-rack keys `cate` / `fila_id` added to the rewrite. Include-only conflict |
 | `a3e4841796` | Adopted (added) | `84305227fa` | CONFLICT | Colour-code lookup falls back to the Bambu id. Include-only conflict |
-| `913c622574` | Partial | `fb534fde5b` | CONFLICT | Only the "keep AMS-synced filaments" half (`install_slot_filaments` and its test). The remember-last-printer half needs `159e577543` → ticket 16 |
+| `913c622574` | Partial | `fb534fde5b` | CONFLICT | Only the "keep AMS-synced filaments" half (`install_slot_filaments` and its test). The remember-last-printer half goes to ticket 16 → **ticket 25** |
 | `32b1e69fdd` | Adopted (added, prerequisite) | `4ae0d50143` | CLEAN (source) | `AppConfig::set(section, key, const char*)` and a section-scoped `get_bool`. Without the overload, a string literal binds to the `bool` overload and is stored as `"true"`; the ported `913c622574` test exposed this. Here every production literal passed to the 3-argument `set` is `"true"`, so no stored value changes. Test cases ported; `test_shortcuts.cpp` is absent here |
 | `1534268183` | Rejected — substrate absent | — | CONFLICT | Branch commit of #15111. It wires Python `plugin_mgr` callbacks (ticket 11 rejected these), and its swap reset needs #15111 |
 | `38f5c84e7f` | Rejected — superseded | — | CONFLICT | #15111 branch twin of `a5be8075e9` (already landed). Its only difference is #15111's "no first-machine fallback" |
-| `aae83220f1`, `e9d421050e` | Deferred → ticket 16 | — | CLEAN / CONFLICT | #15134 access-code merge. Changes persisted behaviour, and its device-tab hunks need `use_printer_agents` |
-| `159e577543` | Deferred → ticket 16 | — | CONFLICT | #15147 per-agent isolation. Needs #15111's `set_live_printer_agent` / `clear_other_devices` and an AppConfig `local_machines` migration |
-| `de3af0b7de` | Deferred → ticket 16 | — | CONFLICT | Moonraker trusted-client auth. Built on #15134/#15147; the `88888888` defect is present here (read from the code, not reproduced) |
-| `b6ca378b23` | Deferred → ticket 16 | — | CONFLICT | Qidi Box mapping, needs agent mode |
-| `96d7742974` | Deferred → ticket 16 | — | CONFLICT | Per-printer CA, extends the #15147 `local_machines` schema |
+| `aae83220f1`, `e9d421050e` | Deferred → ticket 16 → **ticket 25** | — | CLEAN / CONFLICT | #15134 access-code merge + "Device (Web)". Adopted by ticket 16 into ticket 25 |
+| `159e577543` (`dc75ce6811`) | Deferred → ticket 16 → **ticket 25** | — | CONFLICT | #15147 per-agent isolation. Adopted verbatim (no dual-write) by ticket 16 into ticket 25 |
+| `de3af0b7de` | Deferred → ticket 16 → **ticket 25** | — | CONFLICT | #15550 Moonraker trusted-client auth. Adopted by ticket 16 into ticket 25 |
+| `b6ca378b23` | Deferred → ticket 16 → **ticket 26** | — | CONFLICT | #16723 Qidi Box mapping & connect retries (`native_device_tab` dropped — reverted upstream by `fcab66ca9e` #17162). Adopted by ticket 16 into ticket 26 alongside the ~19 non-Bambu agent commits up to `808dd7dff8` |
+| `96d7742974` | Deferred → ticket 16 → **ticket 25** | — | CONFLICT | #17062 per-printer Bambu LAN CA (`ca_file` on `BBLocalMachine`). Adopted by ticket 16 into ticket 25 |
+
+### Ticket 16 — Printer-agent UI series (grilling, closed 2026-12-01)
+
+Decided to adopt upstream's printer-agent UI series **without Python plugins** in PR B across
+two tickets, with [ticket 21](tickets/21-lazy-main-window-pages.md) blocked on ticket 25:
+
+- **Ticket 25 (`Printer-agent UI, device isolation, Moonraker auth and Bambu CA`):**
+  `38cb1ae8d1` (#15110, newly surfaced prerequisite; `use_printer_agents` default `false`, tooltip
+  reworded to built-in printer agents), `dc2796209f` (#15111, minus its two absent Python-plugin
+  hunks), `fd63164268` (#15645, `PrinterAgentChoice` preset undo), `e9d421050e` / `aae83220f1`
+  (#15134), `dc75ce6811` / `159e577543` (#15147, verbatim with no dual-write), `de3af0b7de`
+  (#15550), `96d7742974` (#17062), and `913c622574` (#17086, remaining remember-last-printer half).
+- **Ticket 26 (`Non-Bambu built-in printer agents sync`):** `MoonrakerPrinterAgent`,
+  `QidiPrinterAgent`, `CrealityPrintAgent`, and `SnapmakerPrinterAgent` synced to `808dd7dff8` —
+  taking `b6ca378b23` (#16723 minus `native_device_tab`, reverted by `fcab66ca9e` #17162),
+  `187baae4ee` (#16968, fixes `.gcode.3mf` zip uploaded as `.gcode` under `use_printer_agents`),
+  non-Python Moonraker/Qidi transport hunks from `a5413efc37` (#15710/#104), and the hang/freeze/
+  filament-sync commits (`da4d766d46`, `a2b1a2f3e7`, `1d977f02fd`, `07da005fab`, `bac7112046`,
+  `4804b54cd1`, `f92dc78be0`, `e00f4b7008`, `0d1c53d36e`, `20388f846d`, `58fc8a7c1f`, `fabad6114a`,
+  `2054242884`, `d67e0d8dc4`, `c77020e654`, `0b1d825142`, `54f46ca3b0`).
 
 ## Deferred — named, not applicability-checked, no ticket
 

@@ -140,6 +140,12 @@ The docs are honest about behaviour changes, not just fixes:
   (`4aa0e1d60b`) nothing translated them at the printer boundary.
 - Filaments an AMS sync put in the slots stay there after a restart (`913c622574`, partial).
   A cloud reconnect no longer drops the session of a LAN Bambu printer (`a8a597c6d5`).
+- Once [ticket 25](tickets/25-printer-agent-ui-core.md) lands, Preferences → Developer gains the
+  opt-in `(Experimental) Use printer agents instead of print hosts` toggle (`use_printer_agents`,
+  **off by default**, routing through built-in C++ printer agents), and the Printer Agent
+  selector moves from Physical Printer Settings into Printer Settings. Existing configs migrate
+  losslessly; rolling back to an older fork build does not crash and keeps pre-existing Bambu LAN
+  bindings, but LAN printers newly bound after `#15147` require re-entering the access code once.
 - A 23rd UI language appears: **Basque (Euskara)**, listed in Preferences → Language. It arrives
   with the upstream catalog snapshot and upstream's own opt-in (`f894d08881`).
 
@@ -170,9 +176,10 @@ The docs are honest about behaviour changes, not just fixes:
 
 - **Six PRs, not one.** Every ticket is assigned:
   - **A — profiles:** ticket 03.
-  - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15. Ticket 16 is a grilling and has
-    no PR until it decides. One PR because each is a small,
-    independently revertable commit; the translation snapshot rides along as its own commit.
+  - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15, plus the graduated printer-agent
+    tickets 25 and 26 (ticket 16 is a closed grilling and carries no code). One PR because each
+    is a small, independently revertable commit; the translation snapshot rides along as its own
+    commit.
   - **C — CAD:** tickets 14, 19, 20, because +45,608 lines needs its own review. It also
     carries the OCCT 8.0.1 bump (in ticket 19) and the adopted GUI groundwork, tickets 21–23
     (user decision, ticket 18). Tickets 17 and 18 are grillings and carry no code.
@@ -203,15 +210,17 @@ The docs are honest about behaviour changes, not just fixes:
 | 13 | [DeviceCore / printer agent](tickets/13-devicecore.md) | — | 1 PR (52) |
 | 14 | [Design / CAD](tickets/14-design-cad.md) | — | 265 |
 | 15 | [DeviceCore follow-ups — agent isolation and later device fixes](tickets/15-devicecore-follow-ups.md) | 13 | 18 |
-| 16 | [Printer-agent UI series — agent mode, access codes, per-agent devices](tickets/16-printer-agent-series.md) | 15 | 3 PRs + 4 |
+| 16 | [Printer-agent UI series — agent mode, access codes, per-agent devices](tickets/16-printer-agent-series.md) | 15 | grilling |
 | 17 | [CAD geometry kernel — OCCT 7.6 or 8.0.1](tickets/17-cad-occt-baseline.md) | 14 | grilling |
 | 18 | [CAD GUI substrate — adopt or hand-port around](tickets/18-cad-gui-substrate.md) | 14 | grilling |
 | 19 | [CAD document model and 3MF recipe round-trip](tickets/19-cad-document-model.md) | 17 | `libslic3r/CAD` |
 | 20 | [Design tab GUI port](tickets/20-design-tab-gui.md) | 17, 18, 19, 21, 22, 23 | `GUI/CAD` + seams + `AuiMgr` |
-| 21 | [Lazy main-window pages](tickets/21-lazy-main-window-pages.md) | 18 | #15811 + follow-ups |
+| 21 | [Lazy main-window pages](tickets/21-lazy-main-window-pages.md) | 18, 25 | #15811 + follow-ups |
 | 22 | [Assignable keyboard shortcuts](tickets/22-assignable-shortcuts.md) | 21 | #15706 + follow-ups |
 | 23 | [Keep original body names on STEP, AMF and 3MF import](tickets/23-import-body-names.md) | 22 | #17050 + #16840 |
 | 24 | [PnP OpenSCAD in the Design tab and MCP](tickets/24-pnp-openscad-in-design-tab.md) | 18 | grilling; fork-native |
+| 25 | [Printer-agent UI, device isolation, Moonraker auth and Bambu CA](tickets/25-printer-agent-ui-core.md) | 16 | 8 picks (#15110–#17086) |
+| 26 | [Non-Bambu built-in printer agents sync (Moonraker, Qidi, Creality, Snapmaker)](tickets/26-non-bambu-printer-agents-sync.md) | 25 | #16723 + ~19 agent fixes |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -386,6 +395,19 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   import a chamfered plate and a cone as closed solids — upstream's `test_step.cpp` cannot compile
   before ticket 23, so this is the bump's repeatable geometry evidence. `xmake test` 7/7 (649
   cases, 91,373 assertions); GUI walkthrough in `assets/19/`.
+
+- [Printer-agent UI series — agent mode, access codes, per-agent devices](tickets/16-printer-agent-series.md):
+  adopt upstream's printer-agent UI foundation **without Python plugins** across two tickets in
+  **PR B**: [ticket 25](tickets/25-printer-agent-ui-core.md) (`#15110` `use_printer_agents` off by
+  default with built-in-agent tooltip, `#15111` minus its two absent Python-plugin hunks, `#15645`
+  undo fix, `#15134` unified `access_code` + "Device (Web)", `#15147` per-agent `local_machines`
+  isolation verbatim with no dual-write, `#15550` Moonraker trusted-client auth, `#17062`
+  per-printer Bambu LAN CA, and `#17086` remember-last-printer) →
+  [ticket 26](tickets/26-non-bambu-printer-agents-sync.md) (non-Bambu built-in agents synced to
+  head `808dd7dff8`, including `#16723` minus the reverted `native_device_tab` flag from `#17162`,
+  `#16968` 3MF-vs-G-code Moonraker upload fix, and ~19 hang/freeze/sync fixes).
+  [Ticket 21](tickets/21-lazy-main-window-pages.md) now blocks on ticket 25 so
+  `MainFrame::show_device` and `Plater::on_tab_selection_changing` land in upstream order.
 
 ## Out of scope
 
