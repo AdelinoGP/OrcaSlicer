@@ -538,7 +538,7 @@ target_end()
 -- (UpstreamSyncMap ticket 14). GPLv3; vendored verbatim from
 -- JacobStoren/SolveSpaceLib@4d8704523e (see deps_src/SLVS/VENDORED.md), because
 -- no Conan recipe exists. Ports upstream's deps/SLVS/CMakeLists.txt.in.
--- Only the tests link it until the CAD code lands.
+-- Linked by libslic3r (CAD sketch solver).
 target("slvs")
     set_kind("static")
     set_default(false)

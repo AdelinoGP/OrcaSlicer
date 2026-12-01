@@ -1977,6 +1977,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         // }
 
         // we then loop again the entries to read other files stored in the archive
+        bool saw_canonical_cad_recipe = false;
         for (mz_uint i = 0; i < num_entries; ++i) {
             if (mz_zip_reader_file_stat(&archive, i, &stat)) {
 
@@ -2080,17 +2081,61 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 else if (boost::algorithm::iequals(name, ORCA_CAD_RECIPE_FILE)
                       || boost::algorithm::iequals(name, LEGACY_CAD_RECIPE_FILE)) {
                     // Restore the editable CAD recipe (optional; absent in non-CAD projects).
-                    // The current name wins over the legacy one whichever the archive lists
-                    // first, and the size the archive claims is capped before it is allocated.
-                    constexpr mz_uint64 kMaxCadRecipe = mz_uint64(1) << 30;   // 1 GiB
+                    // The current name always wins over the legacy one whichever the archive lists
+                    // first (even if the current entry is empty, oversized, or corrupt). Extract
+                    // via streaming callback so a forged m_uncomp_size header cannot trigger a
+                    // giant pre-allocation and the actual decompressed bytes stay capped.
+                    constexpr mz_uint64 max_cad_recipe_bytes = mz_uint64(1) << 30;   // 1 GiB
                     const bool legacy = boost::algorithm::iequals(name, LEGACY_CAD_RECIPE_FILE);
-                    if (stat.m_uncomp_size > kMaxCadRecipe) {
-                        BOOST_LOG_TRIVIAL(error) << "3MF: CAD recipe of " << stat.m_uncomp_size
-                                                 << " bytes exceeds the limit; not loaded";
-                    } else if (stat.m_uncomp_size > 0 && !(legacy && !model.cad_recipe.empty())) {
-                        std::string buf((size_t)stat.m_uncomp_size, '\0');
-                        if (mz_zip_reader_extract_to_mem(&archive, stat.m_file_index, buf.data(), buf.size(), 0))
-                            model.cad_recipe = std::move(buf);
+                    if (legacy && saw_canonical_cad_recipe) {
+                        // Canonical entry already seen; ignore legacy fallback.
+                    } else {
+                        if (!legacy) {
+                            saw_canonical_cad_recipe = true;
+                            model.cad_recipe.clear();
+                        }
+                        if (stat.m_uncomp_size > max_cad_recipe_bytes) {
+                            BOOST_LOG_TRIVIAL(error) << "3MF: CAD recipe '" << name << "' claims "
+                                                     << stat.m_uncomp_size << " bytes, exceeding limit; not loaded";
+                            add_error("CAD recipe exceeds maximum allowed size");
+                        } else if (stat.m_uncomp_size > 0 || stat.m_comp_size > 0) {
+                            struct CadRecipeExtractState {
+                                std::string buf;
+                                mz_uint64   limit;
+                                bool        exceeded = false;
+                                bool        oom      = false;
+                            };
+                            CadRecipeExtractState state{{}, max_cad_recipe_bytes};
+                            mz_file_write_func callback = [](void* opaque, mz_uint64, const void* data, size_t n) -> size_t {
+                                auto* st = static_cast<CadRecipeExtractState*>(opaque);
+                                if (n > st->limit || st->buf.size() > st->limit - n) {
+                                    st->exceeded = true;
+                                    return 0;
+                                }
+                                try {
+                                    st->buf.append(static_cast<const char*>(data), n);
+                                } catch (const std::bad_alloc&) {
+                                    st->oom = true;
+                                    return 0;
+                                }
+                                return n;
+                            };
+                            const mz_bool ok = mz_zip_reader_extract_to_callback(
+                                &archive, stat.m_file_index, callback, &state, 0);
+                            if (state.exceeded) {
+                                BOOST_LOG_TRIVIAL(error) << "3MF: CAD recipe '" << name
+                                                         << "' decompressed past limit; not loaded";
+                                add_error("CAD recipe exceeds maximum allowed size");
+                            } else if (state.oom) {
+                                BOOST_LOG_TRIVIAL(error) << "3MF: out of memory while extracting CAD recipe '" << name << "'";
+                                add_error("Out of memory while extracting CAD recipe");
+                            } else if (!ok) {
+                                BOOST_LOG_TRIVIAL(error) << "3MF: failed to extract CAD recipe '" << name << "'";
+                                add_error("Error while extracting CAD recipe from zip archive");
+                            } else {
+                                model.cad_recipe = std::move(state.buf);
+                            }
+                        }
                     }
                 }
                 else if (boost::algorithm::istarts_with(name, AUXILIARY_DIR)) {

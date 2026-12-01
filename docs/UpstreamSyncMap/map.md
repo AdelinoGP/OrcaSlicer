@@ -162,8 +162,9 @@ The docs are honest about behaviour changes, not just fixes:
   nothing now that P3.1 chose Wasm-only; its HTML pages are host-rendered local assets, not a
   runtime. Ticket 14 vendored SLVS (GPLv3) in `deps_src/SLVS/`, since no Conan recipe exists. Only
   the tests link it until ticket 19, and its licence file must travel with the shipped tree from
-  then on. **OCCT moves 7.6.0 → 8.0.1** (ticket 17, landing in ticket 19), switching to
-  Conan Center's recipe. STEP import changes for every user, not just Design-tab users.
+  then on. **OCCT moves 7.6.0 → 8.0.1** (ticket 17, landing in ticket 19), via the repo recipe
+  (`conan/recipes/opencascade`, ported from Conan Center's 8.0.1 with tcl/Draw removed). STEP
+  import changes for every user, not just Design-tab users.
 
 ## Open assumptions
 

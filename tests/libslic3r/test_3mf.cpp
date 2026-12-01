@@ -955,37 +955,46 @@ SCENARIO("2D convex hull of sinking object", "[3mf][.]") {
     }
 }
 
+static std::vector<std::pair<std::string, std::string>> read_3mf_entries(const std::string& path)
+{
+    std::vector<std::pair<std::string, std::string>> entries;
+    mz_zip_archive zip;
+    mz_zip_zero_struct(&zip);
+    REQUIRE(open_zip_reader(&zip, path));
+    const mz_uint n = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < n; ++i) {
+        mz_zip_archive_file_stat st;
+        REQUIRE(mz_zip_reader_file_stat(&zip, i, &st));
+        if (st.m_is_directory) continue;
+        std::string name(st.m_filename);
+        std::replace(name.begin(), name.end(), '\\', '/');
+        std::string data((size_t) st.m_uncomp_size, '\0');
+        if (st.m_uncomp_size > 0)
+            REQUIRE(mz_zip_reader_extract_to_mem(&zip, i, data.data(), data.size(), 0));
+        entries.emplace_back(std::move(name), std::move(data));
+    }
+    close_zip_reader(&zip);
+    return entries;
+}
+
+static void write_3mf_entries(const std::string& path, const std::vector<std::pair<std::string, std::string>>& entries)
+{
+    Zipper out(path);
+    for (const auto& e : entries)
+        out.add_entry(e.first, e.second.data(), e.second.size());
+    out.finalize();
+}
+
 // Rewrites the archive at `path`, letting `edit` change the name or data of each entry; returns
 // whether `edit` reported a change for any of them. miniz cannot edit in place and
 // open_zip_writer truncates, so the entries are held across the switch.
 static bool rewrite_3mf_entries(const std::string& path, const std::function<bool(std::string& name, std::string& data)>& edit)
 {
-    std::vector<std::pair<std::string, std::string>> entries;
+    auto entries = read_3mf_entries(path);
     bool changed = false;
-    {
-        mz_zip_archive zip;
-        mz_zip_zero_struct(&zip);
-        REQUIRE(open_zip_reader(&zip, path));
-        mz_uint n = mz_zip_reader_get_num_files(&zip);
-        for (mz_uint i = 0; i < n; ++i) {
-            mz_zip_archive_file_stat st;
-            REQUIRE(mz_zip_reader_file_stat(&zip, i, &st));
-            if (st.m_is_directory) continue;
-            std::string name(st.m_filename);
-            std::replace(name.begin(), name.end(), '\\', '/');
-            std::string data((size_t) st.m_uncomp_size, '\0');
-            if (st.m_uncomp_size > 0)
-                REQUIRE(mz_zip_reader_extract_to_mem(&zip, i, data.data(), data.size(), 0));
-            changed |= edit(name, data);
-            entries.emplace_back(std::move(name), std::move(data));
-        }
-        close_zip_reader(&zip);
-    }
-
-    Zipper out(path);
-    for (const auto& e : entries)
-        out.add_entry(e.first, e.second.data(), e.second.size());
-    out.finalize();
+    for (auto& [name, data] : entries)
+        changed |= edit(name, data);
+    write_3mf_entries(path, entries);
     return changed;
 }
 
@@ -1048,6 +1057,8 @@ static bool load_bbs_project(const std::string& path, Model& model, const Scoped
     const bool loaded = load_bbs_3mf(path.c_str(), &config, &ctxt, &model, &plates, &project_presets, &is_bbl_3mf,
                                      &is_orca_3mf, &file_version, nullptr, LoadStrategy::LoadModel | LoadStrategy::LoadConfig);
     release_PlateData_list(plates);
+    for (Preset* preset : project_presets)
+        delete preset;
     return loaded;
 }
 
@@ -1306,87 +1317,74 @@ static bool write_cad_project(const std::string& path, const std::string& recipe
     return store_bbs_3mf(params);
 }
 
-static bool read_cad_project(const std::string& path, Model& model)
+// Appends or prepends an extra archive entry using the shared 3MF entry helpers.
+static void add_3mf_entry(const std::string& path, const std::string& entry_name, const std::string& entry_data, bool prepend)
 {
-    ScopedTemporaryDir backup("orca_cad_recipe_load");
-    model.set_backup_path(backup.string());
-
-    DynamicPrintConfig config;
-    ConfigSubstitutionContext ctxt{ForwardCompatibilitySubstitutionRule::Enable};
-    PlateDataPtrs plates;
-    std::vector<Preset*> project_presets;
-    ScopeGuard cleanup([&plates, &project_presets]() {
-        release_PlateData_list(plates);
-        for (Preset* preset : project_presets)
-            delete preset;
-    });
-    bool is_bbl_3mf = false, is_orca_3mf = false;
-    Semver file_version;
-    return load_bbs_3mf(path.c_str(), &config, &ctxt, &model, &plates, &project_presets,
-                        &is_bbl_3mf, &is_orca_3mf, &file_version, nullptr,
-                        LoadStrategy::LoadModel | LoadStrategy::LoadConfig);
+    auto entries = read_3mf_entries(path);
+    if (prepend)
+        entries.emplace(entries.begin(), entry_name, entry_data);
+    else
+        entries.emplace_back(entry_name, entry_data);
+    write_3mf_entries(path, entries);
 }
 
-// Renames one archive entry in place. The legacy-read case cannot be produced by
-// the writer (it only ever writes the current name), so the archive is copied
-// entry by entry with the recipe renamed.
-static bool rename_zip_entry(const std::string& path, const std::string& from, const std::string& to)
+// Overwrites the 32-bit uncompressed_size field in the ZIP local file header and
+// central directory header for `entry_name` to test forged/oversized headers.
+static bool patch_zip_uncompressed_size(const std::string& path, const std::string& entry_name, uint32_t forged_size)
 {
-    const std::string tmp = path + ".tmp";
-    mz_zip_archive src{};
-    if (!mz_zip_reader_init_file(&src, path.c_str(), 0))
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+
+    auto write_u32_le = [&](size_t pos) {
+        bytes[pos + 0] = static_cast<char>(forged_size & 0xFFu);
+        bytes[pos + 1] = static_cast<char>((forged_size >> 8) & 0xFFu);
+        bytes[pos + 2] = static_cast<char>((forged_size >> 16) & 0xFFu);
+        bytes[pos + 3] = static_cast<char>((forged_size >> 24) & 0xFFu);
+    };
+
+    bool patched_local = false;
+    bool patched_cd    = false;
+    const size_t name_len = entry_name.size();
+    for (size_t pos = bytes.find(entry_name); pos != std::string::npos; pos = bytes.find(entry_name, pos + 1)) {
+        // Local file header: signature PK\x03\x04 is 30 bytes before filename; uncompressed_size is at +22.
+        if (pos >= 30 && bytes[pos - 30] == 'P' && bytes[pos - 29] == 'K' && bytes[pos - 28] == 0x03 && bytes[pos - 27] == 0x04) {
+            const uint16_t fn_len = static_cast<uint8_t>(bytes[pos - 4]) | (static_cast<uint16_t>(static_cast<uint8_t>(bytes[pos - 3])) << 8);
+            if (fn_len == name_len) {
+                write_u32_le(pos - 30 + 22);
+                patched_local = true;
+            }
+        }
+        // Central directory header: signature PK\x01\x02 is 46 bytes before filename; uncompressed_size is at +24.
+        if (pos >= 46 && bytes[pos - 46] == 'P' && bytes[pos - 45] == 'K' && bytes[pos - 44] == 0x01 && bytes[pos - 43] == 0x02) {
+            const uint16_t fn_len = static_cast<uint8_t>(bytes[pos - 18]) | (static_cast<uint16_t>(static_cast<uint8_t>(bytes[pos - 17])) << 8);
+            if (fn_len == name_len) {
+                write_u32_le(pos - 46 + 24);
+                patched_cd = true;
+            }
+        }
+    }
+    if (!patched_local || !patched_cd)
         return false;
 
-    mz_zip_archive dst{};
-    if (!mz_zip_writer_init_file(&dst, tmp.c_str(), 0)) {
-        mz_zip_reader_end(&src);
-        return false;
-    }
-
-    bool ok = true;
-    const mz_uint num = mz_zip_reader_get_num_files(&src);
-    for (mz_uint i = 0; i < num && ok; ++i) {
-        mz_zip_archive_file_stat st;
-        if (!mz_zip_reader_file_stat(&src, i, &st)) {
-            ok = false;
-            break;
-        }
-        std::string data(static_cast<size_t>(st.m_uncomp_size), '\0');
-        if (!data.empty() && !mz_zip_reader_extract_to_mem(&src, i, data.data(), data.size(), 0)) {
-            ok = false;
-            break;
-        }
-        const char* name = (from == st.m_filename) ? to.c_str() : st.m_filename;
-        if (!mz_zip_writer_add_mem(&dst, name, data.data(), data.size(), MZ_DEFAULT_COMPRESSION))
-            ok = false;
-    }
-
-    mz_zip_reader_end(&src);
-    if (!mz_zip_writer_finalize_archive(&dst))
-        ok = false;
-    mz_zip_writer_end(&dst);
-
-    if (ok) {
-        boost::system::error_code ec;
-        boost::filesystem::remove(path, ec);
-        boost::filesystem::rename(tmp, path, ec);
-        ok = !ec;
-    }
-    if (!ok)
-        boost::filesystem::remove(tmp);
-    return ok;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(out);
 }
 
 TEST_CASE("A CAD recipe survives a BBS 3MF round trip", "[3mf][CadDocument]")
 {
     const std::string recipe = make_recipe_blob();
     ScopedTemporaryDir dir("orca_cad_recipe");
+    ScopedTemporaryDir backup("orca_cad_recipe_load");
     const std::string path = (boost::filesystem::path(dir.string()) / "cad_recipe.3mf").string();
 
     REQUIRE(write_cad_project(path, recipe));
 
     Model loaded;
-    REQUIRE(read_cad_project(path, loaded));
+    REQUIRE(load_bbs_project(path, loaded, backup));
     CHECK(loaded.cad_recipe == recipe);
 }
 
@@ -1394,25 +1392,69 @@ TEST_CASE("A CAD recipe written as SnapOrca_cad.bin still loads", "[3mf][CadDocu
 {
     const std::string recipe = make_recipe_blob() + " legacy";
     ScopedTemporaryDir dir("orca_cad_recipe_legacy");
+    ScopedTemporaryDir backup("orca_cad_recipe_legacy_load");
     const std::string path = (boost::filesystem::path(dir.string()) / "cad_recipe_legacy.3mf").string();
 
     REQUIRE(write_cad_project(path, recipe));
-    REQUIRE(rename_zip_entry(path, "Metadata/orca_cad.bin", "Metadata/SnapOrca_cad.bin"));
+    REQUIRE(rewrite_3mf_entries(path, [](std::string& name, std::string&) {
+        if (name == "Metadata/orca_cad.bin") {
+            name = "Metadata/SnapOrca_cad.bin";
+            return true;
+        }
+        return false;
+    }));
 
     Model loaded;
-    REQUIRE(read_cad_project(path, loaded));
+    REQUIRE(load_bbs_project(path, loaded, backup));
     CHECK(loaded.cad_recipe == recipe);
+}
+
+TEST_CASE("Canonical orca_cad.bin wins over legacy SnapOrca_cad.bin in either order", "[3mf][CadDocument]")
+{
+    const bool legacy_first = GENERATE(false, true);
+    const std::string canonical = make_recipe_blob() + " canonical";
+    const std::string legacy    = make_recipe_blob() + " legacy";
+
+    ScopedTemporaryDir dir("orca_cad_recipe_precedence");
+    ScopedTemporaryDir backup("orca_cad_recipe_precedence_load");
+    const std::string path = (boost::filesystem::path(dir.string()) / "cad_precedence.3mf").string();
+
+    REQUIRE(write_cad_project(path, canonical));
+    add_3mf_entry(path, "Metadata/SnapOrca_cad.bin", legacy, legacy_first);
+
+    Model loaded;
+    REQUIRE(load_bbs_project(path, loaded, backup));
+    CHECK(loaded.cad_recipe == canonical);
+}
+
+TEST_CASE("Oversized or header-forged orca_cad.bin is rejected without OOM or legacy fallback", "[3mf][CadDocument][Regression]")
+{
+    // 1.25 GiB exceeds the 1 GiB cap; 512 MiB is under the cap so it exercises
+    // the streaming path against a forged uncompressed_size header.
+    const uint32_t forged_size = GENERATE(uint32_t(1342177280u), uint32_t(536870912u));
+    ScopedTemporaryDir dir("orca_cad_recipe_hostile");
+    ScopedTemporaryDir backup("orca_cad_recipe_hostile_load");
+    const std::string path = (boost::filesystem::path(dir.string()) / "cad_hostile.3mf").string();
+
+    REQUIRE(write_cad_project(path, "canonical-payload"));
+    add_3mf_entry(path, "Metadata/SnapOrca_cad.bin", "legacy-fallback", false);
+    REQUIRE(patch_zip_uncompressed_size(path, "Metadata/orca_cad.bin", forged_size));
+
+    Model loaded;
+    REQUIRE(load_bbs_project(path, loaded, backup));
+    CHECK(loaded.cad_recipe.empty());
 }
 
 TEST_CASE("A project without a CAD recipe loads with an empty one", "[3mf][CadDocument]")
 {
     ScopedTemporaryDir dir("orca_cad_recipe_absent");
+    ScopedTemporaryDir backup("orca_cad_recipe_absent_load");
     const std::string path = (boost::filesystem::path(dir.string()) / "no_recipe.3mf").string();
 
     REQUIRE(write_cad_project(path, ""));
 
     Model loaded;
-    REQUIRE(read_cad_project(path, loaded));
+    REQUIRE(load_bbs_project(path, loaded, backup));
     CHECK(loaded.cad_recipe.empty());
 }
 

@@ -205,25 +205,31 @@ which is now shipped here too, so both sides carry the same 23.
 | DeviceCore / printer agent — PR #14837 (`edab1c0dc1`) | 52 | 342 paths; `src` 129 files, +9,047/−2,344 | none from pnp. Brings the Bambu plug-in 02.08.01 series and `SLIC3R_VERSION` `02.08.01.55`. **Landed `e2dc72c976`**; the other 49 DeviceCore-path commits are dispositioned below | 13 |
 | Design / CAD | 265 on CAD paths (~299 in the wider Design series); 140 non-merge on `src/*/CAD` + `deps/SLVS` | +45,608, 35 files | none from pnp. **SLVS landed (ticket 14):** `deps_src/SLVS` = `JacobStoren/SolveSpaceLib@4d8704523e` (SHA-256 verified; no Conan recipe), `slvs` xmake target, `[SLVS]` smoke test 8/8, test-only link. **Decided:** OCCT 7.6.0 → 8.0.1 via Conan Center, with `78a4f2867c` #16089 non-CAD hunks, `8790b07773` #16290 and `cdd695117f` #17720, inside ticket 19 (ticket 17). Substrate adopted: `66b300987b` #15811 (21), `824b216f18` #15706 (22), `fa5f7e3db4` #17050 + `d0966a0502` #16840 (23); `d47fb804c3` AuiMgr, the `0fc62d03b9`/`e0410db22e` gate and `McpControl` ride in ticket 20 (ticket 18). **Ticket 19 landed (2026-12-01):** OCCT 8.0.1 builds from the ported repo recipe (tcl removed, Draw off, cone-seam patch), `freetype` 2.13.2 + `rapidjson` 1.1.0 in the lock; `src/libslic3r/CAD` 16 files at head; `Model::cad_recipe` + `orca_cad.bin`/legacy `SnapOrca_cad.bin` round trip with a 1 GiB cap; `[CadDocument]` 244 cases, `[SketchEdit]`/`[slvs]` 53, `[Step]` 2, `xmake test` 7/7. **Open:** tickets 20–23 | 14, 19–23 |
 
-Ticket 19 landed as `OCCT 8.0.1 + libslic3r/CAD`. **The bump was a recipe port, not a
+Ticket 19 landed as `afadd24be1` (`OCCT 8.0.1 + libslic3r/CAD`). **The bump was a recipe port, not a
 ConanCenter swap:** ConanCenter's 8.0.1 recipe requires `tcl/8.6.10` even with
 `with_tk=False`, and tcl 8.6 cannot build under VS 18 2026, so the fork's recipe was ported to
 8.0.1 (tcl dropped, `BUILD_MODULE_Draw=OFF`, the #17720 seam-pcurve patch applied from
 `conandata.yml`). The only Windows static binary there is `with_tk=True`, so OCCT was built from
 source (51 libraries, Ninja). The graph moved with it: `freetype` 2.12.1 → 2.13.2 (8.0.1 requires
 `>=2.13.2`), `rapidjson/1.1.0` becomes an unconditional OCCT requirement, and freetype 2.13.2
-pulls `brotli/1.2.1`; `conan/conan.lock` and `profile_host.txt` re-resolved. `78a4f2867c`'s
-non-CAD hunks landed on `STEP.cpp/.hpp`, `svg.cpp` and `TextShape.cpp` (two hand-resolved: the
-STEP include block and `StepProgressIncdicator::Show`), and `cdd695117f`'s admesh zero-tolerance
-guard with them. `src/libslic3r/CAD` was taken whole at `808dd7dff8`; `Model::cad_recipe` and the
-`Metadata/orca_cad.bin` round trip (1 GiB cap, legacy `SnapOrca_cad.bin` read) are the only
-`Model`/`bbs_3mf` changes. Tests: the three upstream CAD files plus their fixtures, three new
-3MF cases (round trip, legacy name, absent), and a new `test_step.cpp` whose two cases import
-chamfered and cone STEP files as closed solids with analytic volumes — which is the only
-repeatable evidence for #16290/#17720, since upstream's `test_step.cpp` needs ticket 23's body-name
-API. `slvs` moved onto `libslic3r` and `layout.lua` ships `licenses/SLVS.txt` on all four layouts.
-`xmake test` 7/7 (649 cases / 91,373 assertions in `libslic3r_tests`); walkthrough screenshots in
-`assets/19/`.
+pulls `brotli/1.2.1`; `conan/conan.lock` and `profile_host.txt` re-resolved. `src/libslic3r/CAD`
+was taken whole at `808dd7dff8` (byte-identical); `Model::cad_recipe` and the
+`Metadata/orca_cad.bin` round trip (1 GiB streaming cap, legacy `SnapOrca_cad.bin` read) are the
+only `Model`/`bbs_3mf` changes. Tests: the three upstream CAD files plus their fixtures, 3MF
+round-trip/precedence/hostile-input cases, and a new `test_step.cpp` whose two cases import
+chamfered and cone STEP files as closed solids with analytic volumes — repeatable evidence for
+#16290/#17720 while upstream's `test_step.cpp` waits for ticket 23's body-name API. `slvs` moved
+onto `libslic3r` and `layout.lua` ships `licenses/SLVS.txt` on all four layouts. `xmake test` 7/7;
+walkthrough screenshots in `assets/19/`.
+
+Ticket 19 per-SHA dispositions:
+
+| Upstream SHA | Disposition | Ticket | Evidence / divergence |
+|---|---|---|---|
+| `78a4f2867c` (#16089) | adopted (partial, hand-ported) | 19 | `Format/STEP.cpp/.hpp`, `Format/svg.cpp`, `Shape/TextShape.cpp` OCCT 8.0.1 API hunks (`afadd24be1`); two hand-resolved hunks (STEP include block, `StepProgressIncdicator::Show`). CAD hunks arrive via the `808dd7dff8` snapshot; upstream CMake/deps OCCT hunks dropped (Conan recipe owns OCCT) |
+| `8790b07773` (#16290) | adopted (via OCCT patch) | 19 | Superseded by #17720's `patches/0001-BRepMesh-seam-pcurve-selection.patch` in `conan/recipes/opencascade/conandata.yml` (keeps #16290's chamfer fix); verified by `[Step]` chamfered plate volume & closed-solid test + GUI walkthrough |
+| `cdd695117f` (#17720) | adopted (partial) | 19 | `patches/0001-BRepMesh-seam-pcurve-selection.patch` applied in `conan/recipes/opencascade/conandata.yml`, plus `deps_src/admesh/connect.cpp` zero-tolerance guard (`afadd24be1`); verified by `[Step]` truncated-cone seam test + GUI walkthrough |
+| `808dd7dff8` (`src/libslic3r/CAD/*`) | adopted (wholesale) | 19 | 16 CAD document/sketch/solver files taken byte-identical at `808dd7dff8` (`afadd24be1`) + `test_caddocument.cpp`, `test_sketchedit.cpp`, `test_slvs_constraints.cpp` and fixtures |
 
 Ticket 12's prerequisite specification is
 [assets/12/pnp-prerequisites.md](assets/12/pnp-prerequisites.md): it pins the host-key sets, the

@@ -55,8 +55,9 @@ TEST_CASE("A chamfered STEP plate imports as a closed solid", "[Step]")
     REQUIRE_THAT(bbox.size().x(), WithinRel(30.0, 0.01));
     REQUIRE_THAT(bbox.size().y(), WithinRel(20.0, 0.01));
     REQUIRE_THAT(bbox.size().z(), WithinRel(8.0, 0.01));
-    // 30 x 20 x 8 minus four 1 mm chamfers along the vertical edges.
-    CHECK_THAT(mesh.volume(), WithinRel(4800.0, 0.02));
+    // 30 x 20 x 8 box (4,800 mm^3) with chamfered edges (4,773.33 mm^3).
+    // Tolerance (0.2%, ~9.5 mm^3) is tight enough that an unchamfered 4,800 mm^3 box fails.
+    CHECK_THAT(mesh.volume(), WithinRel(4773.33, 0.002));
 }
 
 TEST_CASE("A truncated cone STEP imports as a closed solid through its seam", "[Step]")
