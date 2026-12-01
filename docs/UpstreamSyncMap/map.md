@@ -21,6 +21,11 @@ Three things are true when this map is done:
 3. Each feature ticket names what `pnp_cli` must implement before its UI is truthful, and that
    work is scheduled rather than hidden behind a disabled control.
 
+**Extension (user request, 2026-11-30):** once the Design tab lands, `pnp_cli`'s OpenSCAD
+ingestion is exposed through it and through `McpControl`
+([ticket 24](tickets/24-pnp-openscad-in-design-tab.md)). This is fork-native work, not an
+upstream pick, and the only part of this map that is not a sync.
+
 ## Notes
 
 - **Range.** Base is tag `pnp-fork-base` = `33909a51cd` (2026-07-16, upstream `2.5.0-dev`,
@@ -155,8 +160,10 @@ The docs are honest about behaviour changes, not just fixes:
   fails loudly until it is. That is by design.
 - **No new shipped dependency except possibly one.** Tickets 01–13 add none. Ticket 11 adds
   nothing now that P3.1 chose Wasm-only; its HTML pages are host-rendered local assets, not a
-  runtime. Ticket 14 adds SLVS (GPLv3) as a Conan recipe or vendored in `deps_src/`; its licence
-  file must travel with it.
+  runtime. Ticket 14 vendored SLVS (GPLv3) in `deps_src/SLVS/`, since no Conan recipe exists. Only
+  the tests link it until ticket 19, and its licence file must travel with the shipped tree from
+  then on. **OCCT moves 7.6.0 → 8.0.1** (ticket 17, landing in ticket 19), switching to
+  Conan Center's recipe. STEP import changes for every user, not just Design-tab users.
 
 ## Open assumptions
 
@@ -165,7 +172,9 @@ The docs are honest about behaviour changes, not just fixes:
   - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15. Ticket 16 is a grilling and has
     no PR until it decides. One PR because each is a small,
     independently revertable commit; the translation snapshot rides along as its own commit.
-  - **C — CAD:** ticket 14, because +45,608 lines needs its own review.
+  - **C — CAD:** tickets 14, 19, 20, because +45,608 lines needs its own review. It also
+    carries the OCCT 8.0.1 bump (in ticket 19) and the adopted GUI groundwork, tickets 21–23
+    (user decision, ticket 18). Tickets 17 and 18 are grillings and carry no code.
   - **D / E / F — IMEX, belt, plugins:** tickets 09, 10, 11. Each is a feature with a backend
     half and its own acceptance slice, so each gets its own PR. Ticket 12 closed 2026-11-27; all
     three are unblocked, in the decided order belt → IMEX → plugin.
@@ -194,6 +203,14 @@ The docs are honest about behaviour changes, not just fixes:
 | 14 | [Design / CAD](tickets/14-design-cad.md) | — | 265 |
 | 15 | [DeviceCore follow-ups — agent isolation and later device fixes](tickets/15-devicecore-follow-ups.md) | 13 | 18 |
 | 16 | [Printer-agent UI series — agent mode, access codes, per-agent devices](tickets/16-printer-agent-series.md) | 15 | 3 PRs + 4 |
+| 17 | [CAD geometry kernel — OCCT 7.6 or 8.0.1](tickets/17-cad-occt-baseline.md) | 14 | grilling |
+| 18 | [CAD GUI substrate — adopt or hand-port around](tickets/18-cad-gui-substrate.md) | 14 | grilling |
+| 19 | [CAD document model and 3MF recipe round-trip](tickets/19-cad-document-model.md) | 17 | `libslic3r/CAD` |
+| 20 | [Design tab GUI port](tickets/20-design-tab-gui.md) | 17, 18, 19, 21, 22, 23 | `GUI/CAD` + seams + `AuiMgr` |
+| 21 | [Lazy main-window pages](tickets/21-lazy-main-window-pages.md) | 18 | #15811 + follow-ups |
+| 22 | [Assignable keyboard shortcuts](tickets/22-assignable-shortcuts.md) | 21 | #15706 + follow-ups |
+| 23 | [Keep original body names on STEP, AMF and 3MF import](tickets/23-import-body-names.md) | 22 | #17050 + #16840 |
+| 24 | [PnP OpenSCAD in the Design tab and MCP](tickets/24-pnp-openscad-in-design-tab.md) | 18 | grilling; fork-native |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -336,6 +353,25 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   7/7 green. The walkthrough covered startup with access-less saved LAN printers, a Device tab
   with no auto-connect, the Windows dark-theme chips including live switches, the printer
   picker, and a clean exit. No hardware.
+
+- [Design / CAD tab](tickets/14-design-cad.md): closed as an umbrella. Step 1 landed: SLVS is
+  vendored at `deps_src/SLVS` (`SolveSpaceLib@4d8704523e`, hash-verified, no Conan recipe
+  exists). It is built by an `slvs` xmake target and proven by an `[SLVS]` smoke test (8
+  assertions: a solve, plus contradictory constraints refused). The rest is split, because
+  upstream's head CAD code targets **OCCT 8.0.1** (`78a4f2867c`), not the pinned 7.6.0, and the GUI
+  stands on unported lazy pages, assignable shortcuts, `AuiMgr` and geometry-only 3MF loading.
+  That graduates two grillings (17, 18) and two ports (19, 20).
+
+- [CAD geometry kernel — OCCT 7.6 or 8.0.1](tickets/17-cad-occt-baseline.md): bump to **8.0.1**
+  via Conan Center's recipe, as ticket 19's first step. In 7.6, `Standard_Failure` is not a
+  `std::exception`, so the head CAD code's catches would let OCCT failures crash the app. STEP
+  fixes #16290 and #17720 travel with the bump.
+
+- [CAD GUI substrate — adopt or hand-port around](tickets/18-cad-gui-substrate.md): adopt lazy
+  pages (#15811), assignable shortcuts (#15706) and import body names (#17050, with #16840) as
+  tickets 21 → 22 → 23, all in PR C. `AuiMgr` rides in ticket 20. Keep upstream's
+  experimental-CAD preference plus an xmake `slic3r_cad` option. Port `McpControl` as-is; it is a
+  stub on Windows.
 
 ## Out of scope
 

@@ -1,12 +1,15 @@
 ---
 title: Design / CAD tab
-status: open
+status: closed
 type: implementation
-assignee: ""
+assignee: "claude-agent"
 blocked-by: []
 ---
 
 # Design / CAD tab
+
+> **Closed 2026-11-30 as an umbrella.** Sequencing step 1 (SLVS) landed here; the rest is
+> split into tickets 17–20 below. See [Resolution](#resolution).
 
 ## Question
 
@@ -94,3 +97,62 @@ vendored copy is used; "SLVS 7.x" is not an identity.
 SLVS built and tested in isolation, CAD document and sketcher ported, tab wired, `McpControl`
 ported with its `DesignPanel` coupling intact, project round-trip verified, binary-size delta
 recorded, ledger row updated.
+
+## Resolution
+
+Resolved 2026-11-30 by `claude-agent`. **Sequencing step 1 landed; the rest is split.** This ticket
+was one session's worth of the port only in its first step. Measuring the rest showed that it
+rests on upstream substrate this base lacks, and on an OCCT version this fork does not pin. Both
+are decisions, not hand-ports, so they graduate as grillings ahead of the code.
+
+### Landed — SLVS proven in isolation
+
+- **No Conan recipe.** `conan search` on conancenter returns nothing for `solvespace*`, `slvs*`,
+  `*solvespace*` or `libslvs*`. Vendored instead, as the ticket's fallback says.
+- `deps_src/SLVS/` holds `JacobStoren/SolveSpaceLib@4d8704523e`. The archive's SHA-256
+  matched upstream's pin (`1c4bdde9…6c30`). It is taken verbatim, with `LICENSE` (GPLv3),
+  `README.md`, and a `VENDORED.md` that records source, commit, hash and what was dropped.
+- The `slvs` static target in `xmake.lua` ports upstream's `deps/SLVS/CMakeLists.txt.in`
+  (`LIBRARY`, `_CRT_SECURE_NO_WARNINGS`, warnings off). Until the CAD code lands, only
+  `libslic3r_tests` links it, so nothing GPLv3 enters the shipped binary yet.
+- `tests/libslic3r/test_slvs_smoke.cpp`, `[SLVS]`, 2 cases / 8 assertions. One point-point
+  distance solves to 10 with `dof == 2` and the fixed group untouched. Two contradictory
+  distances return `SLVS_RESULT_INCONSISTENT` and name a failed constraint. That is the
+  solver-level half of "an over-constraint is refused, not silently ignored".
+- `slvs.lib` (release, MSVC) is 1,138,024 bytes on disk. It is a static archive, so this is
+  **not** the shipped-binary delta; that is measured when the CAD code links it (ticket 20).
+
+### Measured: what the rest of the port stands on
+
+| Gap | Upstream source | Why it matters |
+|---|---|---|
+| **OCCT 8.0.1** | `78a4f2867c` #16089 (2026-10-04) moved upstream from `V7_6_0` to `V8_0_1` and edited `CadDocument.cpp` (63 lines), `GeometryEngine.cpp`, `SketchEngine.cpp/.hpp`, `DesignPanel.cpp` and `McpControl.cpp` to fit. It also added `tests/data/cad_brep_occt76.brep`. | This fork pins `opencascade/7.6.0` via a repo recipe (`conan/recipes/opencascade`). Head CAD code is written against 8.0.1. Conan Center has `opencascade/8.0.1`. The ticket's premise "OCCT already pinned, so the kernel is not new work" is **wrong at head**. |
+| Lazy main-window pages | `66b300987b` #15811 (`Lazy.hpp`, `LazyPage<>`) | `MainFrame` builds the Design page as `LazyPage<DesignPanel>`. |
+| Assignable shortcuts | `824b216f18` #15706 (`Shortcuts.hpp`, 14 commits touch it) | `DesignPanel`/`MainFrame` use `Shortcut::GoToDesign` and the shortcut registry. |
+| Dockable sidebar | `d47fb804c3` (`AuiMgr.hpp`), a CAD-series commit | The Design sidebar is built on it. |
+| Geometry-only 3MF + name keeping | `fa5f7e3db4` #17050 (`is_geometry_only_3mf`) | The `Plater` load path for a CAD 3MF. Ticket 06 already found it unpicked. |
+| CAD preference gate | `0fc62d03b9`, `e0410db22e` (`is_enable_cad_feature`) | The tab is hidden behind "CAD feature (experimental)" in Preferences. |
+
+`libslic3r/CAD` (16 files, +11,277) includes only headers this base already has. The GUI half
+includes three that it does not: `Lazy.hpp`, `Shortcuts.hpp` and `AuiMgr.hpp`. The CAD series is
+**140 non-merge commits** on `src/libslic3r/CAD`, `src/slic3r/GUI/CAD` and `deps/SLVS` (147
+with merges). The "265" above counts a wider path set and is not re-measured here. Outside those
+paths, the series touches `GLCanvas3D.cpp` (19), `Plater.cpp` (14), `MainFrame.cpp` (13),
+`GLCanvas3D.hpp` (12), `StatusPanel.cpp` (9), `Preferences.cpp` (8), `Tab.cpp` (7) and
+`GUI_App.cpp` (7).
+
+One contradiction in this ticket is carried forward rather than resolved here. The scope table
+says to keep `McpControl`, but Sequencing step 4 says to drop it. Ticket 18 settles it.
+
+### Graduated
+
+- [CAD geometry kernel — OCCT 7.6 or 8.0.1](17-cad-occt-baseline.md) (grilling)
+- [CAD GUI substrate — adopt or hand-port around](18-cad-gui-substrate.md) (grilling)
+- [CAD document model and 3MF recipe round-trip](19-cad-document-model.md) (implementation, blocked by 17)
+- [Design tab GUI port](20-design-tab-gui.md) (implementation, blocked by 17, 18, 19)
+
+### Verification
+
+`xmake build -j2 libslic3r_tests` built `slvs` and the suite. `libslic3r_tests "[SLVS]"` reports
+all 8 assertions in 2 cases passing. `xmake test`: 7/7 suites passed. No GUI
+walkthrough: nothing user-visible changed.

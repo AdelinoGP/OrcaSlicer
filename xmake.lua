@@ -534,6 +534,36 @@ target("md4c")
     add_sysincludedirs("deps_src/md4c/src", {public = true})
 target_end()
 
+-- libslvs, the SolveSpace constraint solver behind upstream's Design/CAD tab
+-- (UpstreamSyncMap ticket 14). GPLv3; vendored verbatim from
+-- JacobStoren/SolveSpaceLib@4d8704523e (see deps_src/SLVS/VENDORED.md), because
+-- no Conan recipe exists. Ports upstream's deps/SLVS/CMakeLists.txt.in.
+-- Only the tests link it until the CAD code lands.
+target("slvs")
+    set_kind("static")
+    set_default(false)
+    add_files("deps_src/SLVS/libslvs/constrainteq.cpp",
+              "deps_src/SLVS/libslvs/entity.cpp",
+              "deps_src/SLVS/libslvs/expr.cpp",
+              "deps_src/SLVS/libslvs/system.cpp",
+              "deps_src/SLVS/libslvs/util.cpp",
+              "deps_src/SLVS/libslvs/platform/unixutil.cpp",
+              "deps_src/SLVS/libslvs/lib.cpp",
+              "deps_src/SLVS/libslvs/SolveSpaceSystem.cpp")
+    add_includedirs("deps_src/SLVS/libslvs")
+    add_sysincludedirs("deps_src/SLVS/libslvs/include", {public = true})
+    -- LIBRARY strips the solver core out of the SolveSpace application.
+    add_defines("LIBRARY")
+    if is_plat("windows") then
+        add_defines("_CRT_SECURE_NO_WARNINGS", "_SCL_SECURE_NO_WARNINGS")
+    end
+    -- 2018 code predating the project's warning settings; not ours to clean up.
+    set_warnings("none")
+    if not is_plat("windows") then
+        add_cxxflags("-fno-strict-aliasing")
+    end
+target_end()
+
 -- ------------------------------------------------------- libslic3r_cgal
 -- CGAL-using compilation units isolated so CGAL's rounding-math requirements
 -- do not propagate to the rest of libslic3r (mirrors src/libslic3r/CMakeLists
@@ -1260,6 +1290,8 @@ target(suite .. "_tests")
         -- commented out in tests/libslic3r/CMakeLists.txt:29 — it exercises
         -- sla::RasterBase, and SLA is removed from this fork
         remove_files("tests/libslic3r/test_png_io.cpp")
+        -- test_slvs_smoke.cpp proves the vendored solver (ticket 14)
+        add_deps("slvs")
     end
     add_rules("pnp.test", "pnp.conan.dlls")
     add_deps("libslic3r", "Catch2WithMain")
