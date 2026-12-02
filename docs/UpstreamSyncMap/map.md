@@ -22,9 +22,10 @@ Three things are true when this map is done:
    work is scheduled rather than hidden behind a disabled control.
 
 **Extension (user request, 2026-11-30):** once the Design tab lands, `pnp_cli`'s OpenSCAD
-ingestion is exposed through it and through `McpControl`
-([ticket 24](tickets/24-pnp-openscad-in-design-tab.md)). This is fork-native work, not an
-upstream pick, and the only part of this map that is not a sync.
+ingestion is exposed through it, through Prepare `File → Import`, and through `McpControl`
+([ticket 24](tickets/24-pnp-openscad-in-design-tab.md), graduated to
+[tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)).
+This is fork-native work, not an upstream pick, and the only part of this map that is not a sync.
 
 ## Notes
 
@@ -140,14 +141,20 @@ The docs are honest about behaviour changes, not just fixes:
   (`4aa0e1d60b`) nothing translated them at the printer boundary.
 - Filaments an AMS sync put in the slots stay there after a restart (`913c622574`, partial).
   A cloud reconnect no longer drops the session of a LAN Bambu printer (`a8a597c6d5`).
-- Once [ticket 25](tickets/25-printer-agent-ui-core.md) lands, Preferences → Developer gains the
-  opt-in `(Experimental) Use printer agents instead of print hosts` toggle (`use_printer_agents`,
-  **off by default**, routing through built-in C++ printer agents), and the Printer Agent
-  selector moves from Physical Printer Settings into Printer Settings. Existing configs migrate
+- [Ticket 25](tickets/25-printer-agent-ui-core.md) landed the opt-in
+  `(Experimental) Use printer agents instead of print hosts` toggle (Preferences → Developer,
+  **off by default**, routing through built-in C++ printer agents), and moved the Printer Agent
+  selector from Physical Printer Settings into Printer Settings. Existing configs migrate
   losslessly; rolling back to an older fork build does not crash and keeps pre-existing Bambu LAN
   bindings, but LAN printers newly bound after `#15147` require re-entering the access code once.
 - A 23rd UI language appears: **Basque (Euskara)**, listed in Preferences → Language. It arrives
   with the upstream catalog snapshot and upstream's own opt-in (`f894d08881`).
+- Once [tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)
+  land, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
+  B-rep fallbacks so older builds still open the `.3mf`, and zero auto-execution on load),
+  imported directly onto the Prepare plate, and driven over Windows `AF_UNIX` `McpControl`
+  (`%LOCALAPPDATA%\OrcaSlicer\mcp\orca-cad-mcp.sock`). Self-contained single-script SCAD only in
+  v1 (`include`/`use`/`import`/`surface` remain denied by `DenyAllResolver`).
 
 ## Build and packaging consequences
 
@@ -170,11 +177,15 @@ The docs are honest about behaviour changes, not just fixes:
   the tests link it until ticket 19, and its licence file must travel with the shipped tree from
   then on. **OCCT moves 7.6.0 → 8.0.1** (ticket 17, landing in ticket 19), via the repo recipe
   (`conan/recipes/opencascade`, ported from Conan Center's 8.0.1 with tcl/Draw removed). STEP
-  import changes for every user, not just Design-tab users.
+  import changes for every user, not just Design-tab users. Once [ticket 27](tickets/27-pnp-scad-cli-prerequisites.md)
+  lands, `xmake pnp` enables `pnp-cli/scad` by default when `slic3r_cad` is on (statically linking
+  C++ Manifold via CMake + MSVC and embedding 12 Liberation TTF fonts, no extra Windows runtime
+  DLLs), and `layout.lua` ships the OpenRSCAD, Manifold, and Liberation Fonts (SIL OFL 1.1)
+  licence notices under `licenses/`.
 
 ## Open assumptions
 
-- **Six PRs, not one.** Every ticket is assigned:
+- **Seven PRs, not one.** Every ticket is assigned:
   - **A — profiles:** ticket 03.
   - **B — fixes:** tickets 01, 02, 04, 05, 06, 07, 08, 13, 15, plus the graduated printer-agent
     tickets 25 and 26 (ticket 16 is a closed grilling and carries no code). One PR because each
@@ -186,6 +197,9 @@ The docs are honest about behaviour changes, not just fixes:
   - **D / E / F — IMEX, belt, plugins:** tickets 09, 10, 11. Each is a feature with a backend
     half and its own acceptance slice, so each gets its own PR. Ticket 12 closed 2026-11-27; all
     three are unblocked, in the decided order belt → IMEX → plugin.
+  - **G — OpenSCAD (fork-native):** tickets 27 (`pinch_n_print_cli` SCAD prerequisites + bundling
+    + `PnpScadRunner`) and 28 (Design tab + Prepare import + Windows `McpControl` + SCAD tools).
+    Ticket 24 is a closed grilling and carries no code.
   One PR carrying everything would serve none of these reviews.
 - **Runner-ups deferred.** Twelve lower-priority crash fixes named in the ledger are not
   applicability-checked and have no ticket yet. "No ceiling" admits them; they queue behind the
@@ -221,6 +235,8 @@ The docs are honest about behaviour changes, not just fixes:
 | 24 | [PnP OpenSCAD in the Design tab and MCP](tickets/24-pnp-openscad-in-design-tab.md) | 18 | grilling; fork-native |
 | 25 | [Printer-agent UI, device isolation, Moonraker auth and Bambu CA](tickets/25-printer-agent-ui-core.md) | 16 | 8 picks (#15110–#17086) |
 | 26 | [Non-Bambu built-in printer agents sync (Moonraker, Qidi, Creality, Snapmaker)](tickets/26-non-bambu-printer-agents-sync.md) | 25 | #16723 + ~19 agent fixes |
+| 27 | [PnP CLI OpenSCAD prerequisites, bundling, and PnpScadRunner](tickets/27-pnp-scad-cli-prerequisites.md) | 24 | fork-native (`pnp_cli` S1–S5) |
+| 28 | [OpenSCAD in the Design tab, Prepare import, and Windows McpControl](tickets/28-design-tab-openscad-and-windows-mcp.md) | 20, 27 | fork-native (Design + Prepare + MCP) |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -409,6 +425,16 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   [Ticket 21](tickets/21-lazy-main-window-pages.md) now blocks on ticket 25 so
   `MainFrame::show_device` and `Plater::on_tab_selection_changing` land in upstream order.
 
+- [Printer-agent UI, device isolation, Moonraker auth and Bambu CA](tickets/25-printer-agent-ui-core.md):
+  eight picks landed as `f8df539a66`, `530e383456`, `5641175545`, `ce27649b83`, `7387be61f7`
+  (Python-plugin hunks, the plugin-grouped agent list and `PrinterConnectionParams` omitted).
+  `use_printer_agents` is off by default; per-agent `local_machines` carry `printer_agent_id`,
+  `access_code` and `ca_file` with legacy read fallbacks and no dual-write; an empty Moonraker key
+  sends no `X-Api-Key`; the remembered printer is keyed by agent. 7/7 suites green (655 libslic3r
+  cases, 39 slic3rutils cases); Preferences toggle and both tab-bar modes captured in `assets/25/`.
+  Gaps: Printer Settings dropdown and the dual Device/Device (Web) tabs were not click-reachable
+  without a printer preset on this machine; agent switching is covered by unit tests, not hardware.
+
 - [Lazy main-window pages](tickets/21-lazy-main-window-pages.md): landed as **`a8188ca681`** on the
   string-notebook substrate (`56c28fc102` plus parts of `1e87d56482`), which the
   ticket's pick list had not named. `66b300987b` #15811 and `237cd10eb5` #15878 are hand-ported;
@@ -421,6 +447,21 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   tab never appeared (the configured Anet/Voron printer has no Bambu device tab, and a loaded
   Bambu project kept the web Device layout), so its click-through is unverified even though the
   idle queue registers and skips it correctly.
+
+- [PnP OpenSCAD in the Design tab and MCP](tickets/24-pnp-openscad-in-design-tab.md): the pnp-side
+  contract is [assets/24/pnp-scad-prerequisites.md](assets/24/pnp-scad-prerequisites.md) (no code).
+  Design tab gets a **parametric SCAD feature** stored on `CadFeatureType::Import` with appended
+  v5/v6 length-framed fields (`imported_solid` as cached B-rep fallback, zero version bump, no
+  auto-execution on `.3mf` load), reusing existing `GeometryEngine::mesh_to_brep()` (5° coplanar
+  merge) and a unified modeless Customizer/Script dialog; Prepare tab gets smart `.scad` import.
+  `DenyAllResolver` stays (single-script v1) with a cancelable 30 s process timeout. Windows
+  `McpControl` uses Winsock `AF_UNIX` under owner-ACL `%LOCALAPPDATA%\OrcaSlicer\mcp\` and adds
+  `scad_inspect`/`scad_create`/`scad_update`/`scad_get` (running `pnp_cli` on the worker thread).
+  `pnp-cli/scad` enables by default in `xtask dist`/`xmake` when `slic3r_cad` is on, ships
+  OpenRSCAD/Manifold/Liberation OFL 1.1 notices, advertises `capabilities.scad` in `module
+  config-schema`, and adds `pnp_cli scad {inspect, eval}` with structured JSON spans. Graduated
+  into fork-native **PR G**: [ticket 27](tickets/27-pnp-scad-cli-prerequisites.md) (unblocked now)
+  → [ticket 28](tickets/28-design-tab-openscad-and-windows-mcp.md) (blocked by 20, 27).
 
 ## Out of scope
 

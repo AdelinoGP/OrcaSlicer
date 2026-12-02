@@ -1,8 +1,8 @@
 ---
 title: PnP OpenSCAD in the Design tab and MCP
-status: open
+status: closed
 type: grilling
-assignee: ""
+assignee: "antigravity"
 blocked-by: [18]
 ---
 
@@ -98,3 +98,89 @@ extends the map's destination rather than syncing upstream.
 Each point above has a recorded decision. The pnp-side prerequisites are specified the way
 [ticket 12](12-pnp-prerequisites.md) specified them for IMEX, belt and plugins. An
 implementation ticket, blocked by ticket 20, holds the fork-side scope.
+
+## Resolution
+
+Resolved 2026-12-01, grilling with the user (two rounds). The pnp-side prerequisite contract is
+specified in [assets/24/pnp-scad-prerequisites.md](../assets/24/pnp-scad-prerequisites.md), and
+the implementation is split into two graduated tickets in a separate fork-native **PR G**:
+[ticket 27](27-pnp-scad-cli-prerequisites.md) (`blocked-by: [24]`, unblocked immediately so backend
+work can proceed in parallel with `21 → 22 → 23 → 20`) →
+[ticket 28](28-design-tab-openscad-and-windows-mcp.md) (`blocked-by: [20, 27]`).
+
+### Corrections to the measured facts above (verified 2026-12-01)
+
+- **`GeometryEngine::mesh_to_brep()` already exists in the fork.** Landed in
+  [ticket 19](19-cad-document-model.md) (`src/libslic3r/CAD/GeometryEngine.cpp:109`), it performs
+  tolerance-quantized vertex dedup (`0.01 mm`) and coplanar face merging (`5°` default) directly
+  into a watertight `TopoDS_Solid` — not naive `BRepBuilderAPI_Sewing`. Upstream `808dd7dff83f`'s
+  `DesignPanel::on_import_mesh` and `McpControl::import_mesh` (ticket 20) already use it to create
+  editable `CadFeatureType::Import` bodies.
+- **OpenRSCAD already includes a Customizer extractor and full AST parser.**
+  `pinch_n_print_cli/vendor/openrscad/crates/openrscad-syntax/src/customizer.rs:179`
+  (`customizer::extract`) and `ast.rs:183` (`parse`) are already compiled into `slicer-scad` under
+  `feature = "openrscad"`. Parameter introspection needs zero new crates or upstream OpenRSCAD
+  patches — only an adapter wrapper cross-checking `customizer::extract` against top-level
+  `Stmt::Assign` spans (since `customizer::extract` is a line scanner that does not track block
+  nesting).
+- **`McpControl` dispatch has zero POSIX calls.** Across all 2,304 lines of upstream
+  `808dd7dff83f:src/slic3r/GUI/CAD/McpControl.cpp`, lines `16..2183` (JSON-RPC dispatch and all
+  50+ tool handlers) are pure portable C++; every POSIX call is isolated to lines `2184..2295`.
+  Note: `dispatch_request` marshals onto the wx main thread with a 15 s `fut.wait_for` timeout
+  (line 2170).
+- **Backend gaps found:**
+  - `dist/editions.toml` and `xtask/src/dist.rs` only support `integrated-*` module features; no
+    generic `features` / `--scad` knob exists yet. Enabling `pnp-cli/scad` links static C++
+    Manifold (CMake + MSVC on Windows, no extra runtime DLLs beyond MSVC CRT) and embeds 12
+    Liberation TTF fonts (**SIL OFL 1.1**, requiring license notices in `licenses/`).
+  - `slicer-scad` has `DenyAllResolver` (hard-denying `include`/`use`/`import`/`surface`) and
+    `ScadLimits`, **but no in-process render deadline** — `evaluation_steps` does not bound
+    synchronous C++ Manifold CSG (`docs/scad/adapter.md:248-258`).
+  - `pnp_cli` currently drops `ScadError::diagnostics` and byte `span`s on CLI failure
+    (`crates/slicer-model-io/src/loader.rs:154`), even though `ScadError` / `ScadDiagnostic`
+    already implement `serde::Serialize`, and `mesh import` rejects stdin (`-`).
+
+### Decisions
+
+1. **User-facing shape (Design tab + Prepare tab):**
+   - **Design tab:** Parametric SCAD feature in the feature tree, edited through a unified
+     modeless SCAD Editor/Customizer dialog (`DesignTextDialog` pattern) with a **Parameters**
+     tab (auto-generated Customizer controls + raw `NAME=EXPR` table + 2D extrude height) and a
+     **Script** tab (inline editor + Import / manual Reload from disk / Export `.scad` +
+     diagnostics with line/column spans), explicit **Evaluate** + **Cancel** buttons. Parameters
+     are feature-scoped in v1 (not bound to `CadDocument::variables`).
+   - **Prepare tab:** Direct `.scad` support in `File → Import` and drag-and-drop (smart import:
+     runs fast `scad inspect` first; opens a compact Customizer/Extrude Height dialog when
+     parameters exist or on 2D `SCAD_NEEDS_EXTRUSION`, else imports straight onto the plate with
+     a cancelable progress bar).
+2. **Mesh → B-rep:** Reuse `GeometryEngine::mesh_to_brep()` (`tolerance=0.01`,
+   `merge_angle_deg=5.0` defaults) so SCAD features produce normal `TopoDS_Shape` `CadBody`s that
+   all Design tools can operate on, surfacing `MeshBrepStats` warnings when non-watertight/open.
+3. **Recipe format & compatibility:** Reuse **`CadFeatureType::Import`** + appended v5/v6
+   length-framed fields (`scad_source`, `scad_params`, `scad_extrude_height`, optional
+   `scad_source_path` reload hint, `scad_mesh_tolerance`, `scad_mesh_merge_angle`), following
+   upstream's `Text`-on-`Sketch` precedent. No `ORCA_CAD_RECIPE_VERSION` bump. `imported_solid`
+   holds the cached evaluated B-rep fallback so older fork builds and SCAD-less builds still
+   render the solid, and `libslic3r::CadDocument::recompute()` stays subprocess-free.
+4. **`McpControl` surface & Windows transport:**
+   - **Windows transport:** Winsock `AF_UNIX` (`afunix.h`) under owner-ACL
+     `%LOCALAPPDATA%\OrcaSlicer\mcp\orca-cad-mcp.sock` (`ORCA_CAD_MCP=1`, or custom path via
+     `ORCA_CAD_MCP=<path>` with non-socket refusal + owner-ACL verification).
+   - **Tools:** `scad_inspect`, `scad_create`, `scad_update`, `scad_get`. Run `pnp_cli` (and
+     `mesh_to_brep`) on the **MCP worker thread** under the 30 s process deadline (outside the
+     15 s wx main-thread `CallAfter` window); marshal only busy-check, B-rep attach,
+     transactional `recompute()`, and `mcp_after_change()` onto the wx main thread.
+5. **pnp prerequisites & bundling:** Specified in
+   [assets/24/pnp-scad-prerequisites.md](../assets/24/pnp-scad-prerequisites.md) (`S1`–`S5`):
+   enable `pnp-cli/scad` by default in `xtask dist` / `xmake` when `slic3r_cad` is on (shipping
+   OpenRSCAD, Manifold, and Liberation OFL 1.1 notices in `licenses/`), advertise
+   `capabilities.scad` in `module config-schema`, and add `pnp_cli scad {inspect, eval}` with
+   stdin (`-`) and structured JSON stdout preserving full `diagnostics[]` + byte spans.
+6. **Sandboxing & hostile `.3mf` policy:** Keep `DenyAllResolver` (self-contained single-script
+   SCAD only in v1), enforce a cancelable **30 s wall-clock process deadline** in `PnpScadRunner`,
+   and **never auto-execute SCAD or auto-read `scad_source_path` on `.3mf` open** (render the
+   cached `imported_solid` fallback until the user or MCP explicitly evaluates).
+7. **PR & ticket placement:** Fork-native **PR G**, split into
+   [ticket 27](27-pnp-scad-cli-prerequisites.md) (backend prerequisites + bundling +
+   `PnpScadRunner`) and [ticket 28](28-design-tab-openscad-and-windows-mcp.md) (Design tab +
+   Prepare import + Windows `McpControl` + SCAD tools). No standalone ADR needed.
