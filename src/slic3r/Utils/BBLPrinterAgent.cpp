@@ -120,16 +120,6 @@ OnMessageFn to_orca_messages(OnMessageFn fn)
     return [fn = std::move(fn)](std::string dev_id, std::string msg) { fn(std::move(dev_id), BBLPrinterAgent::to_orca_payload(std::move(msg))); };
 }
 
-// Retypes a plug-in entry point for an older plug-in generation. The detour through the
-// generic function pointer marks the signature change as deliberate, which a direct cast
-// between two signatures does not.
-template <typename To, typename From>
-To as_abi(From fn)
-{
-    static_assert(std::is_function_v<std::remove_pointer_t<From>>, "as_abi retypes a function pointer");
-    return reinterpret_cast<To>(reinterpret_cast<void (*)()>(fn));
-}
-
 // The certificates in pem, re-encoded, when there is at least one and every one is a CA; else "".
 // Only what OpenSSL parsed ends up in printer.cer, never the rest of the file.
 std::string ca_certificates_pem(const std::string& pem)

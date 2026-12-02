@@ -90,7 +90,6 @@ const t_field& OptionsGroup::build_field(const t_config_option_key& id, const Co
     case ConfigOptionDef::GUIType::printer_agent_select:
         m_fields.emplace(id, PrinterAgentChoice::Create<PrinterAgentChoice>(this->ctrl_parent(), opt, id));
         break;
-        break;
     default:
         switch (opt.type) {
             case coFloatOrPercent:

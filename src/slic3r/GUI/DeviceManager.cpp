@@ -2642,32 +2642,12 @@ void MachineObject::set_print_state(std::string status)
     print_status = status;
 }
 
-// Orca: the agents that inherit MoonrakerPrinterAgent's connection and discovery.
-// The Qidi/Snapmaker/CrealityPrint agent ids are literals here because ticket 26 has not
-// introduced their named constants yet.
-static bool connects_through_moonraker_agent(const std::string& agent_id)
-{
-    return agent_id == MOONRAKER_PRINTER_AGENT_ID || agent_id == "qidi" || agent_id == "snapmaker" ||
-           agent_id == "crealityprint";
-}
-
 int MachineObject::connect(bool use_openssl)
 {
     if (m_access_revoked || get_dev_ip().empty()) return -1;
     std::string username = m_agent ? m_agent->default_lan_username() : std::string();
     std::string password = get_access_code();
 
-    std::string port;
-    std::string input = get_dev_ip();
-
-    const bool use_ssl = input.rfind("https", 0) == 0;
-
-    // This strips out the http/https prefix
-    std::string host = Http::get_host_from_url(input, &port);
-    // Orca: a print host's dev_id is its host:port. Records saved by older builds can hold the
-    // bare IP as dev_ip, so take the port from the dev_id rather than falling back to port 80.
-    if (port.empty() && connects_through_moonraker_agent(printer_agent_id))
-        Http::get_host_from_url(get_dev_id(), &port);
     // A Bambu printer's CA is chosen per device in the connect dialog. Never take it from the
     // selected preset: it may belong to another printer, or come from an imported profile.
     // A local machine saved before agent ids existed belongs to the agent that connects it now.
@@ -2678,8 +2658,6 @@ int MachineObject::connect(bool use_openssl)
 
     if (wxTheApp && GUI::wxGetApp().preset_bundle) {
         const auto& config = GUI::wxGetApp().preset_bundle->printers.get_edited_preset().config;
-        if (port.empty())
-            port = config.opt_string("printhost_port");
         if (!is_bbl)
             ca_file = config.opt_string("printhost_cafile");
 
@@ -2692,9 +2670,6 @@ int MachineObject::connect(bool use_openssl)
                 set_access_code(password);
         }
     }
-
-    if (host.empty())
-        host = get_dev_ip();
 
     if (m_agent) {
         try {

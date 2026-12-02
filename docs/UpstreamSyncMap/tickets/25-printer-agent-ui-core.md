@@ -116,14 +116,12 @@ Closed 2026-12-01. All eight picks landed on `pnp/main` as five commits, in upst
   `get_app_config()`; `update_local_machine()` has an `(object, config)` overload;
   `NetworkAgent` gained the user-machine-list generation counter. These are the upstream pieces the
   ported tests need and are not behaviour changes in production (the app passes its own config).
-- `connects_through_moonraker_agent()` names the Qidi/Snapmaker/CrealityPrint ids as literals; ticket
-  26 will replace them with the named constants when it syncs those agents.
 
 ### Verification
 
 - `xmake build -j2 OrcaSlicer_app_gui` — build ok (EXIT=0).
 - `xmake test` — **7/7 suites green**: `libslic3r_tests` 655 cases / 91,548 assertions,
-  `slic3rutils_tests` 37 cases / 314 assertions. New cases: four `[AppConfig]`, one `[DeviceAccess]`
+  `slic3rutils_tests` 39 cases / 326 assertions. New cases: four `[AppConfig]`, one `[DeviceAccess]`
   group, `[NetworkDiscovery]`, `[MoonrakerDiscovery]`, `[BBLCertDir]`, and `[DeviceManager][integration]`.
 - Live GUI walkthrough, screenshots in `assets/25/`:
   - `01-preferences-developer-toggle.png` — Preferences → Developer shows

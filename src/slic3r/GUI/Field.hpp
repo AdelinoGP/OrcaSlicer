@@ -490,7 +490,7 @@ public:
 	wxWindow* window{nullptr};
 
 	void BUILD() override;
-	// Clear and repopulate rows from the live registry (grouped System agents / Plugins).
+	// Clear and repopulate rows from the live registry (flat list of built-in agents).
 	// Does not change selection; the caller follows with set_value(stored id).
 	void reload_rows();
 
