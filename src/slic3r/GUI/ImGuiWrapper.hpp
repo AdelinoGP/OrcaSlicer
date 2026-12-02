@@ -96,6 +96,8 @@ public:
     const ImWchar *get_glyph_ranges() const { return m_glyph_ranges; } // language specific
 
     void new_frame();
+    // Ends the frame and returns its draw data without drawing it.
+    ImDrawData* end_frame();
     void render();
 
     float scaled(float x) const { return x * m_font_size; }

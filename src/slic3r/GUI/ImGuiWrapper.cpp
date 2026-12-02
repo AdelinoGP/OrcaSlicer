@@ -573,6 +573,13 @@ void ImGuiWrapper::new_frame()
     // BBL: end copy & paste
 }
 
+ImDrawData* ImGuiWrapper::end_frame()
+{
+    ImGui::Render();
+    m_new_frame_open = false;
+    return ImGui::GetDrawData();
+}
+
 void ImGuiWrapper::render()
 {
     ImGui::Render();
