@@ -409,6 +409,19 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   [Ticket 21](tickets/21-lazy-main-window-pages.md) now blocks on ticket 25 so
   `MainFrame::show_device` and `Plater::on_tab_selection_changing` land in upstream order.
 
+- [Lazy main-window pages](tickets/21-lazy-main-window-pages.md): landed as **`a8188ca681`** on the
+  string-notebook substrate (`56c28fc102` plus parts of `1e87d56482`), which the
+  ticket's pick list had not named. `66b300987b` #15811 and `237cd10eb5` #15878 are hand-ported;
+  `38df8022e3` rides on the head subsystem files. `3610d8bb35` #16994 and the `237cd10eb5`
+  `web/model/index.html` hunk were missing from `a8188ca681` and landed in a follow-up. With
+  printer agents on, Bambu-device-tab presets no longer get `Device (Web)`. The main window now
+  builds a tab on first show and prebuilds the rest at idle. 7/7 suites green; the three new test files add
+  124 assertions in 26 cases. Home, Prepare, Preview, Device (web) and Project were walked in
+  light and, after a Preferences language switch to French, in dark mode. **Gap:** the Calibration
+  tab never appeared (the configured Anet/Voron printer has no Bambu device tab, and a loaded
+  Bambu project kept the web Device layout), so its click-through is unverified even though the
+  idle queue registers and skips it correctly.
+
 ## Out of scope
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries

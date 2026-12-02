@@ -240,10 +240,10 @@ taken. Both prerequisite commits are in range and were ported first; without the
 | SHA | Date | Disposition | Evidence / divergence | Ticket |
 |---|---|---|---|---|
 | `56c28fc102` | 07-28 | adopted (prerequisite, 16 files) | Notebook/tabs keyed by stable string ids; test/CMake hunks excluded. Hand-ported as `a8188ca681` | 21 |
-| `1e87d56482` | 08-19 | adopted (partial) | Only `PositionAfter` and `GetPageName` consumers needed by #15811; `PluginPages`/`AppConfig` simplification not applicable (fork has no `PluginPages`) | 21 |
+| `1e87d56482` | 08-19 | adopted (partial) | `PositionAfter`, the `GetPageName` consumers needed by #15811, and `show_device()`'s `want_web_device_tab` rule (no `Device (Web)` tab for Bambu-device-tab presets); `PluginPages`/`AppConfig` simplification not applicable (fork has no `PluginPages`) | 21 |
 | `66b300987b` | 09-23 | adopted (hand-port, 52 files) | 11 conflict sites. CAD hunks left to ticket 20; `m_plugin_pages` calls dropped (no `PluginPages`); `ProjectPanel::shutdown` dropped (the task it stops arrives with unpicked `ef4815b26c`); `Plater::remove_dock_panes` dropped (absent); `end_frame()` added minimally instead of `213c6569ab`'s render split | 21 |
-| `237cd10eb5` | 09-26 | adopted (hand-port) | GL resources at idle, staged `PartPlate` texture loads, hidden Prepare layout, `Tab` visibility; its `IdleScheduler` hunks superseded by `3610d8bb35` | 21 |
-| `3610d8bb35` | 10-29 | adopted (via head) | `in_nested_loop()` guard: no prebuild inside `wxYield()` or a modal loop | 21 |
+| `237cd10eb5` | 09-26 | adopted (hand-port) | GL resources at idle, staged `PartPlate` texture loads, hidden Prepare layout, `Tab` visibility, `IdleScheduler` hunks; the `web/model/index.html` script-order hunk landed in follow-up `8c682908da` | 21 |
+| `3610d8bb35` | 10-29 | adopted (follow-up `8c682908da`) | `in_nested_loop()` guard: no prebuild inside `wxYield()` or a modal loop. Not in `a8188ca681` despite first being recorded so | 21 |
 | `38df8022e3` | 10-03 | adopted (via head) | `LazyPage::Show` builds before showing on MSW | 21 |
 | `e2acd9ec06` | 11-03 | not adopted | UV-editor lazy build and refresh shortcuts; separate startup work, not a main-window page | — |
 
@@ -362,7 +362,8 @@ same AppConfig/DeviceManager surface and the access-code merge is #15147's prere
 **Fork-side behaviour worth knowing.** `clear_other_devices(target_agent_id)` drops My Devices stamped
 by the outgoing agent so the incoming agent's discovery re-inserts them, and `set_live_printer_agent`
 records the outgoing agent's last machine before tearing the selection down. The Device tab shows
-`Device` + `Device (Web)` only while `use_printer_agents` is on; with it off the fork keeps exactly its
+`Device` + `Device (Web)` only while `use_printer_agents` is on (since ticket 21, not for presets that
+drive the Bambu device tab); with it off the fork keeps exactly its
 old tab bar and send flow. An empty Moonraker API key now sends **no** `X-Api-Key` header;
 `has_access_right()` treats Moonraker as bound with an empty key and `revoke_access()` as unbound
 regardless of key.

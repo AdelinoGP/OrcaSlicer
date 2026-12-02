@@ -48,17 +48,21 @@ panel on first show and prebuilds the rest from the idle queue; the seven suites
 ids) and `1e87d56482`'s `PositionAfter` helper, neither of which this fork had. It still
 addressed tabs by the fixed `TabPosition` indices, which shift as soon as `show_device()` inserts
 or removes a page. Ported `56c28fc102` essentially whole (16 files; test/CMake hunks excluded),
-plus **only** `PositionAfter` from `1e87d56482` — its `PluginPages`/`AppConfig` simplification is
-not applicable to this fork. This prerequisite was not in the ticket's original pick list; it is
-recorded in the ledger.
+plus two pieces of `1e87d56482`: `PositionAfter` and the `want_web_device_tab` rule in
+`show_device()`. Its `PluginPages`/`AppConfig` simplification is not applicable to this fork. This
+prerequisite was not in the ticket's original pick list; it is recorded in the ledger.
+
+**Behaviour change:** with `use_printer_agents` on, a preset that drives the native Bambu device tab
+(`use_bbl_device_tab()`) no longer gets the extra `Device (Web)` tab ticket 25 gave it. This follows
+upstream, where that second tab would stay empty. It was not click-verified.
 
 ### Picks and hand-port divergences
 
 | Upstream | Disposition |
 |---|---|
 | `66b300987b` #15811 | Adopted, hand-port. `Auxiliary`, `GUI_App`, `MainFrame`, `Monitor`, `ParamsPanel`, `Plater` and `StatusPanel` conflicted; resolved against ticket 25's `show_device` and the string page ids. Test files `test_lazy.cpp`, `test_prebuild_queue.cpp`, `test_staged_build.cpp` taken whole. CAD hunks dropped — ticket 20 supplies `DesignPanel`; `m_plugin_pages` calls dropped (this fork has no `PluginPages`); `ProjectPanel::shutdown()` dropped (the reload task it stops arrives with unpicked `ef4815b26c`); `Plater::remove_dock_panes()` dropped (not a fork method). `ImGuiWrapper::end_frame()` added minimally for the GL prebuild instead of porting `213c6569ab`'s larger render split. `LazyPage`'s default factory became a static member because MSVC rejected the template-parameter lambda in a default argument. |
-| `237cd10eb5` #15878 | Adopted, hand-port: GL resources at idle, staged `PartPlate` texture loads, hidden Prepare layout, and `Tab` visibility passes. Its `IdleScheduler` hunks are superseded by the later nested-loop guard already in `3610d8bb35`. |
-| `3610d8bb35` #16994 | Adopted via the head `IdleScheduler` (`in_nested_loop()`): no prebuild inside `wxYield()` or a modal loop. |
+| `237cd10eb5` #15878 | Adopted, hand-port: GL resources at idle, staged `PartPlate` texture loads, hidden Prepare layout, `Tab` visibility passes and its `IdleScheduler` hunks. The `resources/web/model/index.html` script-order hunk was missed by `a8188ca681` and applied in a follow-up. |
+| `3610d8bb35` #16994 | Adopted in a follow-up (`in_nested_loop()`): no prebuild inside `wxYield()` or a modal loop. `a8188ca681` did **not** include it, although this ticket first recorded it as adopted. |
 | `38df8022e3` | Adopted via the head `LazyPage::Show` (build before showing on MSW). |
 | `e2acd9ec06` #16930 | Not adopted: the UV-editor lazy build and refresh shortcuts are separate startup work, not a main-window page. |
 
@@ -87,3 +91,15 @@ recorded in the ledger.
   nevertheless registered in the prebuild queue and skipped while out of the book, which is the
   lazy-page path that matters here; the click-through of that page remains unverified.
 - Startup time was **not measured**, so no startup delta is claimed.
+
+### Follow-up verification (2026-12-02)
+
+After applying the `3610d8bb35` guard and the `index.html` hunk:
+
+- `xmake build -j6 OrcaSlicer_app_gui` green; `xmake test -j6` 7/7 suites passed.
+- Launched with an empty `--datadir`. The prebuild queue was logged at 03:01:26 and no task
+  completed while the setup wizard and then the new-version dialog were open. The first completion
+  (`gl_resources`) came at 03:02:03, after both were closed, followed by `settings_page`,
+  `prepare_layout`, `monitor_web`, `project` and `compare_presets`.
+- The `index.html` script order was **not** checked visually. The build copies `resources/` only
+  when the destination is absent, so an existing build tree keeps the old file.
