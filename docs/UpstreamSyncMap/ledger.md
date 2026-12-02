@@ -319,6 +319,39 @@ two tickets, with [ticket 21](tickets/21-lazy-main-window-pages.md) blocked on t
   `4804b54cd1`, `f92dc78be0`, `e00f4b7008`, `0d1c53d36e`, `20388f846d`, `58fc8a7c1f`, `fabad6114a`,
   `2054242884`, `d67e0d8dc4`, `c77020e654`, `0b1d825142`, `54f46ca3b0`).
 
+### Ticket 25 — Printer-agent UI, device isolation, Moonraker auth and Bambu CA (closed 2026-12-01)
+
+All eight picks landed on `pnp/main`. Source applicability measured with
+`git show <sha> | git apply --3way --check -v --exclude='tests/*'` before each pick, then re-measured
+after each landing (the later picks' conflicts are against upstream's own newer tree, not the fork
+base). Commit order is upstream's; `#15134` and `#15147` share one commit because they touch the
+same AppConfig/DeviceManager surface and the access-code merge is #15147's prerequisite.
+
+| SHA | Disposition | Landed as | Source | Note |
+|---|---|---|---|---|
+| `38cb1ae8d1` (#15110) | Adopted | `f8df539a66` | CLEAN | `use_printer_agents` default `false`; tooltip reworded to **built-in printer agents** (fork plugin host is Wasm-only) |
+| `dc2796209f` (#15111) | Adopted, two hunks omitted | `530e383456` | CONFLICT | Python-plugin hunks dropped (`GUI_App::init_plugin_gui_wiring`, NetworkAgentFactory Python registration — neither exists here). `PrinterAgentChoice` renders a **flat** agent list: the fork has no `PrinterAgentInfo::plugin_identifier`/`is_plugin()`, so upstream's System agents / Plugins grouping has nothing to group. Also dropped upstream's removal of `reset_unsigned_plugin_warning()` (the call is harmless here) |
+| `fd63164268` (#15645) | Adopted | `5641175545` | CONFLICT | Uses the real registered `printer_agent` option (`get_option`) so it joins `m_opt_map`; IMEX `reload_config` block kept alongside upstream's removal of the manual sync |
+| `e9d421050e` (#15134) | Adopted | `ce27649b83` | CLEAN after #15111/#15645 | `aae83220f1` subsumed. Empty code → `88888888` at both binding dialogs is upstream's transitional behaviour; #15550 narrows the Moonraker path again |
+| `159e577543` (`dc75ce6811`, #15147) | Adopted verbatim, no dual-write | `ce27649b83` | CONFLICT | Only `reselect_cloud_machine()`'s insertion point conflicted. Replaces ticket 15's `188782518d` C11 workaround with `obj->printer_agent_id` |
+| `de3af0b7de` (#15550) | Adopted with interface adaptation | `7387be61f7` | CONFLICT | `PrinterConnectionParams` is an unpicked upstream refactor; the CA travels through a new `IPrinterAgent::set_printer_ca_file()` and `default_lan_username()`, while `connect_printer` keeps the six-argument signature. `DeviceManager` gained an injected `AppConfig`, `get_app_config()`, the `update_local_machine(m, config)` overload, and `NetworkAgent` the user-machine-list generation counter (all needed by the ported tests) |
+| `96d7742974` (#17062) | Adopted | `7387be61f7` | CONFLICT | `connect_printer` calls the CA hook instead of `trust_ca_file(params...)`. `connects_through_moonraker_agent()` uses the fork's literal `qidi`/`snapmaker`/`crealityprint` ids until ticket 26 adds the named constants. ReleaseNote's CA picker members were absent here and are added |
+| `913c622574` (#17086, remaining half) | Adopted | `7387be61f7` | CONFLICT | AMS half already landed as `fb534fde5b`; this is per-agent `last_selected_machine`, `restore_last_machine()`, cancel-on-logout, and the 60 s in-flight LAN connect guard. `read_user_print_info` now re-stamps a reused cloud entry to the current agent; `on_machine_alive` does the same for reused LAN entries |
+
+**Fork-side behaviour worth knowing.** `clear_other_devices(target_agent_id)` drops My Devices stamped
+by the outgoing agent so the incoming agent's discovery re-inserts them, and `set_live_printer_agent`
+records the outgoing agent's last machine before tearing the selection down. The Device tab shows
+`Device` + `Device (Web)` only while `use_printer_agents` is on; with it off the fork keeps exactly its
+old tab bar and send flow. An empty Moonraker API key now sends **no** `X-Api-Key` header;
+`has_access_right()` treats Moonraker as bound with an empty key and `revoke_access()` as unbound
+regardless of key.
+
+**Tests.** `xmake test` 7/7 green: `libslic3r_tests` 655 cases / 91,548 assertions (including four new
+`[AppConfig]` cases) and `slic3rutils_tests` 37 cases / 314 assertions (new `[DeviceAccess]`,
+`[NetworkDiscovery]`, `[MoonrakerDiscovery]`, `[BBLCertDir]`, `[DeviceManager][integration]`). Upstream's
+AMS-command cases and its `get_user_print_info` request-stamping case are **not** ported: the stamping
+comes from an unpicked commit, so `read_user_print_info` treats an unstamped response as current.
+
 ## Deferred — named, not applicability-checked, no ticket
 
 (`176bb6062f` and `8d528b2a8f` moved to ticket 15.)
