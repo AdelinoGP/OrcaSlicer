@@ -87,6 +87,14 @@ public:
      */
     virtual int connect_printer(std::string dev_id, std::string dev_ip, std::string username, std::string password, bool use_ssl) = 0;
 
+    // CA bundle the user chose for this LAN printer (Bambu "HTTPS CA File"). Agents that keep a
+    // shared cert folder consume it; empty removes the printer's entry. The fork's older
+    // connect_printer signature has no parameter for it, so it travels as its own call.
+    virtual void set_printer_ca_file(const std::string& dev_id, const std::string& ca_file) { (void) dev_id; (void) ca_file; }
+
+    // LAN username the agent's connection expects; empty when it uses no username.
+    virtual std::string default_lan_username() const { return {}; }
+
     /**
      * Tear down the active LAN printer connection.
      */

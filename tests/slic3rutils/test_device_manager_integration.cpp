@@ -1,0 +1,263 @@
+#ifdef WIN32
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <Windows.h>
+#endif
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_all.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <slic3r/GUI/DeviceCore/DevManager.h>
+#include <slic3r/GUI/DeviceManager.hpp>
+#include <libslic3r/AppConfig.hpp>
+#include "slic3r/Utils/IPrinterAgent.hpp"
+#include <slic3r/Utils/NetworkAgent.hpp>
+#include <slic3r/Utils/NetworkAgentFactory.hpp>
+#include <slic3r/Utils/OrcaCloudServiceAgent.hpp>
+#include <slic3r/Utils/OrcaPrinterAgent.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include <memory>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace Slic3r;
+using json = nlohmann::json;
+
+namespace {
+
+// Fork note: upstream's version also covers the AMS filament commands and the request stamping
+// that a separate, unpicked upstream commit adds to NetworkAgent::get_user_print_info. Only the
+// cases this ticket's picks change are ported here.
+
+class StubCloudAgent final : public OrcaCloudServiceAgent
+{
+public:
+    StubCloudAgent() : OrcaCloudServiceAgent("") {}
+
+    int get_user_print_info(unsigned int* http_code, std::string* http_body) override
+    {
+        if (http_code)
+            *http_code = 200;
+        if (http_body)
+            *http_body = R"({"devices":[]})";
+        return 0;
+    }
+
+    std::string get_user_name() override { return "integration-test-user"; }
+};
+
+class TestPrinterAgent final : public OrcaPrinterAgent
+{
+public:
+    explicit TestPrinterAgent(std::string id)
+        : OrcaPrinterAgent(""), m_info{std::move(id), "Integration Test Agent", "1.0", "test agent"}
+    {
+    }
+
+    AgentInfo get_agent_info() override { return m_info; }
+
+    int send_message(std::string dev_id, std::string json_str, int, int) override
+    {
+        published_device = std::move(dev_id);
+        published_message = json::parse(json_str);
+        return 0;
+    }
+
+    int send_message_to_printer(std::string dev_id, std::string json_str, int qos, int flag) override
+    {
+        return send_message(std::move(dev_id), std::move(json_str), qos, flag);
+    }
+
+    std::string published_device;
+    json published_message;
+
+private:
+    AgentInfo m_info;
+};
+
+struct ScopedAppConfig
+{
+    AppConfig config;
+};
+
+std::string machine_list_response(const std::string& provider, const std::string& agent_id,
+                                  std::uint64_t generation, const std::string& name)
+{
+    json machine;
+    machine["dev_id"]      = "integration-device";
+    machine["dev_name"]    = name;
+    machine["dev_online"]  = true;
+    machine["task_status"] = "idle";
+
+    json response;
+    response["provider"]   = provider;
+    response["agent_id"]   = agent_id;
+    response["generation"] = generation;
+    response["devices"]    = json::array({machine});
+    return response.dump();
+}
+
+} // namespace
+
+TEST_CASE("Device manager ignores stale cloud machine responses", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    NetworkAgent network(nullptr, std::make_shared<TestPrinterAgent>("integration-agent"));
+    DeviceManager manager(&network, false, &app_config.config);
+
+    const std::uint64_t current_generation = network.get_user_machine_list_generation();
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent",
+                                                        current_generation, "Fresh name"));
+
+    auto machines = manager.get_user_machinelist();
+    REQUIRE(machines.size() == 1);
+    REQUIRE(machines.at("integration-device") != nullptr);
+    CHECK(machines.at("integration-device")->get_dev_name() == "Fresh name");
+
+    manager.parse_user_print_info(machine_list_response(BBL_CLOUD_PROVIDER, "integration-agent",
+                                                        current_generation, "Stale provider"));
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "other-agent",
+                                                        current_generation, "Stale agent"));
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent",
+                                                        current_generation + 1, "Stale generation"));
+
+    machines = manager.get_user_machinelist();
+    REQUIRE(machines.size() == 1);
+    CHECK(machines.at("integration-device")->get_dev_name() == "Fresh name");
+}
+
+TEST_CASE("Device manager filters and rehomes devices by printer-agent ownership", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent_a = std::make_shared<TestPrinterAgent>("integration-agent-a");
+    auto agent_b = std::make_shared<TestPrinterAgent>("integration-agent-b");
+    NetworkAgent network(nullptr, agent_a);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    BBLocalMachine machine;
+    machine.dev_id       = "integration-lan-device";
+    machine.dev_name     = "Integration LAN device";
+    machine.dev_ip       = "192.0.2.10";
+    machine.printer_type = "C11";
+
+    MachineObject* object = manager.insert_local_device(machine, "lan", "free", "", "access-code");
+    REQUIRE(object != nullptr);
+    CHECK(object->printer_agent_id == "integration-agent-a");
+    CHECK(manager.get_my_machine_list("integration-agent-a").count(machine.dev_id) == 1);
+    CHECK(manager.get_my_machine_list("integration-agent-b").empty());
+
+    network.set_printer_agent(agent_b);
+    CHECK(manager.get_my_machine_list("integration-agent-b").empty());
+
+    manager.on_machine_alive(R"({
+        "dev_name":"Rediscovered device",
+        "dev_id":"integration-lan-device",
+        "dev_ip":"192.0.2.10",
+        "dev_type":"C11",
+        "dev_signal":"strong",
+        "connect_type":"lan",
+        "bind_state":"free"
+    })");
+
+    CHECK(object->printer_agent_id == "integration-agent-b");
+    CHECK(manager.get_my_machine_list("integration-agent-a").empty());
+    CHECK(manager.get_my_machine_list("integration-agent-b").count(machine.dev_id) == 1);
+}
+
+TEST_CASE("Device manager remembers the last selected machine per printer agent", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    auto agent_a = std::make_shared<TestPrinterAgent>("integration-agent-a");
+    auto agent_b = std::make_shared<TestPrinterAgent>("integration-agent-b");
+    NetworkAgent network(nullptr, agent_a);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    manager.record_user_last_machine("machine-of-a");
+    network.set_printer_agent(agent_b);
+    manager.record_user_last_machine("machine-of-b");
+
+    network.set_printer_agent(agent_a);
+    CHECK(manager.get_user_last_machine() == "machine-of-a");
+    network.set_printer_agent(agent_b);
+    CHECK(manager.get_user_last_machine() == "machine-of-b");
+
+    network.set_printer_agent(nullptr);
+    manager.record_user_last_machine("machine-without-agent");
+    CHECK(app_config.config.get_section("last_selected_machine").size() == 2);
+
+    // A forget leaves no entry behind, an empty one included.
+    network.set_printer_agent(agent_b);
+    manager.record_user_last_machine("");
+    CHECK(app_config.config.get_section("last_selected_machine").count("integration-agent-b") == 0);
+    app_config.config.set("last_selected_machine", "integration-agent-b", "");
+    manager.record_user_last_machine("");
+    CHECK(app_config.config.get_section("last_selected_machine").count("integration-agent-b") == 0);
+    network.set_printer_agent(agent_a);
+    CHECK(manager.get_user_last_machine() == "machine-of-a");
+}
+
+TEST_CASE("Device manager reads the pre-per-agent last machine for Bambu printers until it records one", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    app_config.config.set("user_last_selected_machine", "legacy-machine");
+    auto other = std::make_shared<TestPrinterAgent>("integration-agent");
+    NetworkAgent network(nullptr, other);
+    DeviceManager manager(&network, false, &app_config.config);
+
+    CHECK(manager.get_user_last_machine() != "legacy-machine");
+    network.set_printer_agent(std::make_shared<TestPrinterAgent>(BBL_PRINTER_AGENT_ID));
+    CHECK(manager.get_user_last_machine() == "legacy-machine");
+
+    // A forget is a record too: the legacy machine must not come back after it.
+    manager.record_user_last_machine("");
+    CHECK_FALSE(app_config.config.has("user_last_selected_machine"));
+    CHECK(manager.get_user_last_machine() != "legacy-machine");
+}
+
+TEST_CASE("Device manager keeps a pending last-machine restore until a cloud list is accepted", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    NetworkAgent network(nullptr, std::make_shared<TestPrinterAgent>("integration-agent"));
+    DeviceManager manager(&network, false, &app_config.config);
+    // Remembered but in no list yet, as a cloud printer is until the account's list arrives.
+    manager.record_user_last_machine("remembered-cloud-machine");
+
+    manager.restore_last_machine();
+    REQUIRE(manager.has_pending_last_machine_restore());
+
+    const std::uint64_t generation = network.get_user_machine_list_generation();
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent", generation + 1, "Superseded"));
+    CHECK(manager.has_pending_last_machine_restore());
+    // Responses that leave the list as it is, with no device list or one that can't be read, don't settle it either.
+    manager.parse_user_print_info("{}");
+    manager.parse_user_print_info(R"({"devices":null})");
+    manager.parse_user_print_info(R"({"devices":"not a list"})");
+    CHECK(manager.has_pending_last_machine_restore());
+
+    // Parsed directly, as the Device tab's printer list and the print dialogs do.
+    manager.parse_user_print_info(machine_list_response(ORCA_CLOUD_PROVIDER, "integration-agent", generation, "Accepted"));
+    CHECK(manager.get_user_machinelist().count("integration-device") == 1);
+    CHECK_FALSE(manager.has_pending_last_machine_restore());
+}
+
+TEST_CASE("Logging out cancels a pending last-machine restore", "[DeviceManager][integration]")
+{
+    ScopedAppConfig app_config;
+    NetworkAgent network(nullptr, std::make_shared<TestPrinterAgent>("integration-agent"));
+    DeviceManager manager(&network, false, &app_config.config);
+    manager.record_user_last_machine("remembered-cloud-machine");
+
+    manager.restore_last_machine();
+    REQUIRE(manager.has_pending_last_machine_restore());
+    manager.clean_user_info(true);
+    CHECK_FALSE(manager.has_pending_last_machine_restore());
+}

@@ -841,6 +841,8 @@ std::string AppConfig::load()
                         local_machine.printer_agent_id = p["printer_agent_id"].get<std::string>();
                     if (p.contains("access_code"))
                         local_machine.access_code = p["access_code"].get<std::string>();
+                    if (p.contains("ca_file"))
+                        local_machine.ca_file = p["ca_file"].get<std::string>();
                     m_local_machines[local_machine.dev_id] = local_machine;
                 }
             } else {
@@ -1055,6 +1057,8 @@ void AppConfig::save()
         m_json["printer_type"]     = local_machine.second.printer_type;
         m_json["printer_agent_id"] = local_machine.second.printer_agent_id;
         m_json["access_code"]      = local_machine.second.access_code;
+        if (!local_machine.second.ca_file.empty())
+            m_json["ca_file"] = local_machine.second.ca_file;
 
         j["local_machines"][local_machine.first] = m_json;
     }
@@ -1300,6 +1304,26 @@ void AppConfig::save()
     m_dirty = false;
 }
 #endif
+
+void AppConfig::clear_local_machine_access_code(const std::string& dev_id, const std::string& agent_id)
+{
+    // Unscoped credentials predate printer agents and belong to the legacy BBL agent.
+    const bool is_bbl_agent = agent_id.empty() || agent_id == "bbl";
+    auto it = m_local_machines.find(dev_id);
+    if (it != m_local_machines.end()) {
+        const std::string& stored_agent = it->second.printer_agent_id;
+        if (stored_agent == agent_id || (is_bbl_agent && (stored_agent.empty() || stored_agent == "bbl"))) {
+            if (!it->second.access_code.empty()) {
+                it->second.access_code.clear();
+                m_dirty = true;
+            }
+        }
+    }
+    if (is_bbl_agent) {
+        erase("access_code", dev_id);
+        erase("user_access_code", dev_id);
+    }
+}
 
 bool AppConfig::get_variant(const std::string &vendor, const std::string &model, const std::string &variant) const
 {

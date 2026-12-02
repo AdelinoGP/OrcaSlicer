@@ -69,11 +69,14 @@ struct BBLocalMachine
     // since BBL was the only agent when they were saved) - see
     // get_access_code_with_legacy_fallback() in DevManager.cpp.
     std::string access_code;
+    // Path of a CA certificate the user chose in the connect dialog, for a printer behind a proxy
+    // with its own CA. Kept per device, never taken from a printer preset.
+    std::string ca_file;
 
     bool operator==(const BBLocalMachine& other) const
     {
         return dev_name == other.dev_name && dev_ip == other.dev_ip && dev_id == other.dev_id && printer_type == other.printer_type &&
-               printer_agent_id == other.printer_agent_id && access_code == other.access_code;
+               printer_agent_id == other.printer_agent_id && access_code == other.access_code && ca_file == other.ca_file;
     }
     bool operator!=(const BBLocalMachine& other) const { return !operator==(other); }
 };
@@ -281,6 +284,8 @@ public:
             m_dirty = true;
         }
     }
+
+    void clear_local_machine_access_code(const std::string& dev_id, const std::string& agent_id);
 
     const std::vector<std::string> &get_filament_presets() const { return m_filament_presets; }
     void set_filament_presets(const std::vector<std::string> &filament_presets){
