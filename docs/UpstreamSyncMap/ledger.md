@@ -438,6 +438,40 @@ regardless of key.
 AMS-command cases and its `get_user_print_info` request-stamping case are **not** ported: the stamping
 comes from an unpicked commit, so `read_user_print_info` treats an unstamped response as current.
 
+### Ticket 26 — Non-Bambu built-in printer agents sync (closed 2026-12-03)
+
+`MoonrakerPrinterAgent`, `QidiPrinterAgent`, `CrealityPrintAgent`, `SnapmakerPrinterAgent`,
+`CrealityPrint`, `CrealityHostDiscovery` and `Moonraker` (print host) were taken **at head
+`808dd7dff8`** with the new `AsioUtils.hpp`, `CrealityCfs.*` and `MoonrakerFilamentSources.hpp`.
+The fork's only edits to those files had been earlier upstream picks. Hunks outside them were
+hand-ported. Landed as `3d8636d100`, prerequisite as `5fc9ede429`.
+
+| SHA | Disposition | Note |
+|---|---|---|
+| `cefdd9b609` (#16552) | Partial (added, prerequisite) | `extract_zip_entry_to_file()` + `extended_path()` only; `open_zip`, `extract_archive_confined` and the plugin hunks not taken |
+| `a5413efc37` (#15710) | Partial | Taken: `PrinterConnectionParams` and default stubs on `IPrinterAgent` (replaces the fork's `set_printer_ca_file`), `connect()` + Bambu TLS lookup, `update_print_progress`, AMS `tray_slot_placeholder` reset, print-dialog nozzle-data and extruder-count gates, model name from the vendor profile (no OrcaSonar). Not taken: command g-code relocation, camera/media, optional-printer-model, upload-failure dialog, jobs' `default_lan_username()`, device-list changes, Python plugins |
+| `b6ca378b23` (#16723) | Adopted without `native_device_tab` | `fcab66ca9e` (#17162) therefore has nothing to revert |
+| `187baae4ee` (#16968), `bac7112046` (#17257) | Adopted | `connect()` is upstream's head body |
+| `da4d766d46`, `a2b1a2f3e7`, `1d977f02fd`, `4804b54cd1`, `f92dc78be0` | Adopted | `f92dc78be0` also changes the NO_SDCARD wording for Bambu. `test_moonraker_discovery.cpp` removed, as upstream moved its cases |
+| `2054242884` (#16772), `0b1d825142` (#17177) | Adopted | One include conflict in `PrintHostDialogs.*`; also affects the classic print-host path |
+| `07da005fab`, `e00f4b7008`, `58fc8a7c1f`, `fabad6114a`, `d67e0d8dc4`, `c77020e654`, `54f46ca3b0` | Adopted | `Preset`/`PresetBundle` hunks apply cleanly; their two bundle tests appended by hand |
+| `0d1c53d36e`, `20388f846d` | Adopted | Net zero on `Preset.*` |
+| `d59155b27f` (#15032), `fbc50d3d3a`, `88806ac63e`, `e2db7e5ef1`, `1e1543f006`, `4a45621b57`, `a5d3aaefd3` | Adopted (added, in the head files) | Print-host fixes: they change behaviour with printer agents **off** |
+| `2c0867619c`, `1c405f8a2c`, `7c9b38ba04`, `df101ead91`, `e821665e4b`, include/warning sweeps | Adopted (agent-file parts only) | Arrive with the head files |
+| `baff031626` (#16872) | Adopted (added) | Inside the head `connect()` |
+| `3bc32c8b04` (#17519) | Adopted (added) | Without `a30aa7ba8d`'s Orca-agent re-insert in the same function |
+
+**Noticed outside the pick list, not applicability-checked, no ticket:** `65a350a0ce` (#17664,
+Print Plate abort on multi-nozzle printers without a physical extruder map), `d81a212f53`
+(#16970), `a30aa7ba8d` (#17141), `37115565ff` (#16455), `6112429980` (#17021), `9696797638`
+(#17468), `5298e49dd2` (#14841, raw Python traceback in upload errors).
+
+**Tests.** Upstream's `test_moonraker_printer_agent`, `test_qidi_printer_agent`,
+`test_moonraker_filament_sources`, `test_creality_cfs_match`, `test_creality_print`,
+`test_snapmaker_filament_match`, `test_preset_collection` and `test_device_access` taken whole;
+`test_dev_mapping` and `test_preset_bundle_loading` cases added by hand. Upstream's
+`test_printer_agent.cpp` is not ported (plugin and reverted-flag cases). 7/7 green.
+
 ## Deferred — named, not applicability-checked, no ticket
 
 (`176bb6062f` and `8d528b2a8f` moved to ticket 15.)

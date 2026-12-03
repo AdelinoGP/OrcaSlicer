@@ -1,8 +1,8 @@
 ---
 title: Non-Bambu built-in printer agents sync (Moonraker, Qidi, Creality, Snapmaker)
-status: open
+status: closed
 type: implementation
-assignee: ""
+assignee: "claude-code"
 blocked-by: [25]
 ---
 
@@ -73,3 +73,78 @@ already-landed `188782518d` / `a3e4841796` and ticket 25's `de3af0b7de`):
      (not a `.gcode.3mf` zip) unless `use_3mf` is set, and Qidi Box slot mapping renders
      "Qidi Box N".
   3. Name explicitly which drivers were checked against stubs and which against hardware.
+
+## Resolution
+
+Closed 2026-12-03. Landed on `pnp/main` as two commits (local, not pushed):
+
+| Commit | What it is |
+|---|---|
+| `5fc9ede429` | Partial `cefdd9b609` (#16552): `extract_zip_entry_to_file()` and `extended_path()` only, a prerequisite of #16968 that the pick list had not named |
+| `3d8636d100` | The agent sync: four agents plus Creality/Moonraker print hosts at `808dd7dff8`, supporting hunks hand-ported, tests |
+
+Per-SHA dispositions and divergences are in [the ledger](../ledger.md#ticket-26--non-bambu-built-in-printer-agents-sync-closed-2026-12-03).
+
+### What the pick list did not say
+
+- **Taking the files at head changes the default print-host path too**, not only agent mode.
+  `Moonraker.cpp` and `CrealityPrint.*` are also the classic `PrintHost` classes, so with
+  `use_printer_agents` off: Moonraker upload-and-print sends `print=true` (#15032), the Creality
+  send dialog opens at once and reads the printer in the background (#17177), and the Creality
+  start/slot fixes (#16772, #16794, #17365, #17633, #17702) apply.
+- **Two hunks reach Bambu printers.** The print dialog no longer blocks on an unreported nozzle
+  type or 0.0 diameter (#15710, upstream behaviour), and `MachineObject::connect()` lost its
+  argument: the TLS choice moved into `BBLPrinterAgent`, which also now trusts the CA file from
+  `PrinterConnectionParams`. No Bambu hardware or plug-in LAN connect was exercised.
+- The `set_printer_ca_file()` hook that [ticket 25](25-printer-agent-ui-core.md) added is gone;
+  the fork now has upstream's `PrinterConnectionParams`.
+- `#17519` (send dialog blocked on a model *name*) was added. `#16872` (Moonraker over https)
+  arrives inside the head `connect()`.
+
+### Verification
+
+- `xmake build -j2 OrcaSlicer_app_gui` — build ok.
+- `xmake test` — **7/7 suites green**: `slic3rutils_tests` 232 cases / 1,906 assertions,
+  `libslic3r_tests` 703 cases / 92,011 assertions. No test file includes pybind11 or Python.
+- Live GUI walkthrough, scratch data directory, `use_printer_agents = true`, **Qidi agent against a
+  local HTTP/websocket stub**; screenshots in `assets/26/`:
+  - `01-send-dialog-qidi.png` — address label in the printer picker, Box slot mapped.
+  - `02-qidi-box-slot-picker.png` — "Qidi Box 1" with the stub's slots; the PETG slot is greyed.
+  - `03-agent-mode-prepare.png` — `Device` and `Device (Web)` tabs with a printer preset selected
+    (the click-through ticket 25 listed as a gap).
+  - `04-send-dialog-model-name.png` — model name under the printer instead of "Unknown".
+  - `05-device-tab-status.png` — temperatures and Box slots from the status stream.
+- Stub log, X-Plus 4 preset (`use_3mf` off), slot A3 picked: upload `OrcaCube_v2.gcode`
+  (2,469,827 bytes, starts `; HEADER_BLOCK_START`), `SAVE_VARIABLE VARIABLE=value_t0
+  VALUE="'slot2'"`, then `/printer/print/start`.
+- Stub log, Q2 preset (`use_3mf` on): upload `OrcaCube_v2.gcode.3mf` containing
+  `Metadata/plate_1.gcode`, `slot0`, print start with `plateindex` 1.
+- Exit with the status stream live: the process was gone within 1.5 s of dismissing the save prompt.
+- Printer that accepts TCP and never answers, remembered from the previous session: 77 UI probes
+  (200 ms timeout) after the window appeared, none unanswered; three connection attempts about
+  11 s apart; exit took 1,259 ms.
+
+**Drivers checked.** Qidi: stub, live GUI and unit tests. Moonraker base: unit tests against fake
+servers (and the paths Qidi inherits, live). Creality and Snapmaker: unit tests only.
+**No hardware.**
+
+**How the walkthrough was driven.** The automation tool's background clicks did not reach the
+custom-drawn buttons and the session had no foreground window, so clicks were posted to the
+buttons' own child windows.
+
+### Observations (upstream behaviour, not changed)
+
+- Qidi, Snapmaker and Creality agents with no API key send `X-Api-Key: 88888888`; only the
+  Moonraker agent sends none. `GUI_App::select_machine` and `has_access_right()` are the same at
+  `808dd7dff8`. Whether real Qidi firmware accepts it is untested.
+- Each agent print first uploads a 16-byte `verify_job.gcode` (`PrintJob`'s LAN pre-flight).
+
+### Gaps
+
+- Creality send dialog (#17177), Snapmaker sync, a plain-Moonraker preset, https/wss, Device tab
+  controls, and the classic (agents off) Moonraker/Creality upload were not walked.
+- Not taken from `a5413efc37`: command g-code relocation to agents, camera/media controllers,
+  optional-printer-model compatibility, the split upload-failure dialog, the jobs'
+  `default_lan_username()`, and its `DeviceManager`/`DevManager` list changes.
+- Noticed and not taken (no ticket): see the ledger. The one most likely to matter here is
+  `65a350a0ce` (#17664), a Print Plate abort on multi-nozzle printers such as the Snapmaker U1.

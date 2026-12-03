@@ -164,6 +164,13 @@ The docs are honest about behaviour changes, not just fixes:
   Existing users see no Design tab until opted in; the Prepare and Design sidebars now share the
   dockable/collapsible `AuiMgr` layout (View → *Reset Window Layout*). CAD-only `.3mf` projects
   opened while the toggle is off warn without losing `Metadata/orca_cad.bin` on save.
+- [Ticket 26](tickets/26-non-bambu-printer-agents-sync.md) syncs the Moonraker, Qidi, Creality and
+  Snapmaker printer agents. **With printer agents off** users also see: Moonraker "Upload and
+  Print" lets Moonraker start the job itself; the Creality send dialog opens immediately and fills
+  in the CFS slots when the printer answers; a Creality printer that stops responding times out
+  instead of hanging. The print dialog no longer blocks when a printer (Bambu included) reports no
+  nozzle type or size, and "Storage needs to be inserted" now reads "Insert storage or free up
+  space". A filament type with no matching preset is no longer synced as some other material.
 - Once [tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)
   land, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
   B-rep fallbacks so older builds still open the `.3mf`, and zero auto-execution on load),
@@ -488,6 +495,14 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
 - [Original body names on import](tickets/23-import-body-names.md): `fa5f7e3db4` (#17050) is
   hand-ported with `e56fd1ed44` and part of `d0966a0502` as `9a1e04cfbd`; four fixes or fragments it depended on
   came along. 7/7 suites; STEP, AMF, geometry-only 3MF and project names walked.
+
+- [Non-Bambu printer agents sync](tickets/26-non-bambu-printer-agents-sync.md): the Moonraker,
+  Qidi, Creality and Snapmaker agents are at head `808dd7dff8` as `3d8636d100` (prerequisite
+  `5fc9ede429`). `PrinterConnectionParams` replaced ticket 25's CA hook; `native_device_tab`
+  was never taken. Taking `Moonraker.cpp`/`CrealityPrint.*` at head also changes the classic
+  print-host path. 7/7 suites; the Qidi agent was walked against a stub (plain `.gcode` vs
+  `.gcode.3mf`, Box mapping, silent-printer startup and exit). Creality and Snapmaker are
+  unit-tested only; no hardware.
 
 ## Out of scope
 
