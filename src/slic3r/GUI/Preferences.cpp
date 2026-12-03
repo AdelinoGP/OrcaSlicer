@@ -1736,11 +1736,24 @@ void PreferencesDialog::create_items()
     auto item_recent_models    = create_item_checkbox(_L("Add STL/STEP files to recent files list"), "", "recent_models");
     g_sizer->Add(item_recent_models);
 
+    //// FILES > File import
+    g_sizer->Add(create_item_title(_L("File import")), 1, wxEXPAND);
+    g_sizer->Add(create_item_checkbox(_L("Ask how to handle unsupported characters in imported names"),
+        _L("Show the removal or replacement choices when original names contain unsupported characters."),
+        "import_names_cleanup_show_dialog"));
+
+    //// FILES > 3MF import
+    g_sizer->Add(create_item_title(_L("3MF import")), 1, wxEXPAND);
+    g_sizer->Add(create_item_checkbox(_L("Show options when importing"),
+        _L("Show original-name and sorting options when importing a 3MF without project settings into the current project."),
+        "import_names_3mf_show_dialog"));
+    g_sizer->Add(create_item_checkbox(_L("Keep original names"),
+        _L("Use the body names stored in the imported file when it contains them."), "import_names_3mf_keep"));
     auto item_gcodes_warning   = create_item_checkbox(_L("Don't warn when loading 3MF with modified G-code"), "", "no_warn_when_modified_gcodes");
     g_sizer->Add(item_gcodes_warning);
 
     auto item_step_dialog = create_item_checkbox(
-        _L("Show options when importing STEP file"), _L("If enabled, a parameter settings dialog will appear during STEP file import."), 
+        _L("Show options when importing"), _L("If enabled, a parameter settings dialog will appear during STEP file import."), 
         "enable_step_mesh_setting", wxEmptyString, "import_export#dont-show-again"
     );
     g_sizer->Add(item_step_dialog);
@@ -1751,8 +1764,19 @@ void PreferencesDialog::create_items()
     auto item_step_angle       = create_item_decimal_input(_L("STEP importing: angle deflection"), "", _L("Angle deflection used when meshing imported STEP files.\nSmaller values produce higher-quality meshes but increase processing time.\nUsed as the default in the import dialog, or directly when the import dialog is disabled.\nDefault: 0.5."), "angle_deflection", 0.01, 1.0, 2);
     g_sizer->Add(item_step_angle);
 
-    auto item_step_split       = create_item_checkbox(_L("STEP importing: Split into multiple objects"), _L("If enabled, compound and compsolid shapes in imported STEP files are split into multiple objects.\nUsed as the default in the import dialog, or directly when the import dialog is disabled.\nDefault: disabled."), "is_split_compound");
+    auto item_step_split       = create_item_checkbox(_L("Split into multiple objects"), _L("If enabled, compound and compsolid shapes in imported STEP files are split into multiple objects.\nUsed as the default in the import dialog, or directly when the import dialog is disabled.\nDefault: enabled."), "is_split_compound");
     g_sizer->Add(item_step_split);
+
+    g_sizer->Add(create_item_checkbox(_L("Keep original names"),
+        _L("Use the body names stored in the imported file when it contains them."), "import_names_step_keep"));
+
+    //// FILES > AMF import
+    g_sizer->Add(create_item_title(_L("AMF import")), 1, wxEXPAND);
+    g_sizer->Add(create_item_checkbox(_L("Show options when importing"),
+        _L("Show body grouping, original-name and sorting options when importing geometry into the current project."),
+        "import_names_amf_show_dialog"));
+    g_sizer->Add(create_item_checkbox(_L("Keep original names"),
+        _L("Use the body names stored in the imported file when it contains them."), "import_names_amf_keep"));
 
     auto item_draco_bits = create_item_spinctrl(_L("Quality level for Draco export"), "",
         _L("bits"),
@@ -2146,7 +2170,7 @@ void PreferencesDialog::create_items()
 
     auto item_ams_blacklist    = create_item_checkbox(_L("Skip AMS blacklist check"), "", "skip_ams_blacklist_check");
     g_sizer->Add(item_ams_blacklist);
-  
+
     auto item_show_unsupported = create_item_checkbox(_L("Show unsupported presets"), _L("Show incompatible/unsupported presets in the printer and filament dropdown lists. These presets cannot be selected."), "show_unsupported_presets");
     g_sizer->Add(item_show_unsupported);
 

@@ -5,6 +5,8 @@
 #include <vector>
 #include <boost/filesystem/path.hpp>
 
+#include "libslic3r/Format/ProjectStrategy.hpp"
+
 #include <wx/panel.h>
 // BBS
 #include <wx/notebook.h>
@@ -66,6 +68,7 @@ namespace UndoRedo {
 }
 
 namespace GUI {
+enum class LoadType : unsigned char;
 class SyncAmsInfoDialog;
 class MainFrame;
 class ConfigOptionsGroup;
@@ -327,6 +330,8 @@ public:
     bool up_to_date(bool saved, bool backup);
 
     bool open_3mf_file(const fs::path &file_path);
+    // Batch import resolves the project/geometry question once before staging the whole set.
+    bool open_3mf_file(const fs::path &file_path, LoadType resolved_type);
     int  get_3mf_file_count(std::vector<fs::path> paths);
     void add_file();
     void add_model(bool imperial_units = false, std::string fname = "");
@@ -385,7 +390,8 @@ public:
     bool preview_zip_archive(const boost::filesystem::path& archive_path);
 
     // BBS: restore
-    std::vector<size_t> load_files(const std::vector<boost::filesystem::path>& input_files, LoadStrategy strategy = LoadStrategy::LoadModel | LoadStrategy::LoadConfig,  bool ask_multi = false);
+    std::vector<size_t> load_files(const std::vector<boost::filesystem::path>& input_files, LoadStrategy strategy = LoadStrategy::LoadModel | LoadStrategy::LoadConfig,  bool ask_multi = false,
+                                   const std::function<void()>& before_publish = nullptr);
     // To be called when providing a list of files to the GUI slic3r on command line.
     std::vector<size_t> load_files(const std::vector<std::string>& input_files, LoadStrategy strategy = LoadStrategy::LoadModel | LoadStrategy::LoadConfig,  bool ask_multi = false);
     // to be called on drag and drop
@@ -469,7 +475,8 @@ public:
     void reset(bool apply_presets_change = false);
     void reset_with_confirm();
     //BBS: return int for various result
-    int close_with_confirm(std::function<bool(bool yes_or_no)> second_check = nullptr); // BBS close project
+    // With deferred_close, the steps that mark the current project closed are returned instead of run.
+    int close_with_confirm(std::function<bool(bool yes_or_no)> second_check = nullptr, std::function<void()>* deferred_close = nullptr); // BBS close project
     //BBS: trigger a restore project event
     void trigger_restore_project(int skip_confirm = 0);
     bool delete_object_from_model(size_t obj_idx, bool refresh_immediately = true); // BBS support refresh immediately

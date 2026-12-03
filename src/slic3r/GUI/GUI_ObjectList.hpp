@@ -50,6 +50,9 @@ struct ObjectVolumeID {
 
 typedef Event<ObjectVolumeID> ObjectSettingEvent;
 
+// Set import-only presentation ranks without changing part order used by slicing.
+void set_import_volume_order(ModelObject& object, bool sort_names);
+
 class PartPlate;
 
 wxDECLARE_EVENT(EVT_OBJ_LIST_OBJECT_SELECT, SimpleEvent);
