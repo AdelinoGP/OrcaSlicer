@@ -155,6 +155,10 @@ The docs are honest about behaviour changes, not just fixes:
   switch tabs: AltGr layouts typed `{ ~ #` through that path. Unbound "Go to the … tab" shortcuts
   are available. A binding saved by this build lands in a `shortcuts` section of `OrcaSlicer.conf`,
   which older builds ignore.
+- STEP, AMF and geometry-only 3MF imports keep the file's body names, and ask how to load them
+  ([ticket 23](tickets/23-import-body-names.md)). New installs default to splitting STEP compounds;
+  existing configs keep their setting, and multi-body parts then keep Orca's names. Splitting now
+  also imports surface bodies that were dropped before.
 - Once [tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)
   land, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
   B-rep fallbacks so older builds still open the `.3mf`, and zero auto-execution on load),
@@ -475,6 +479,10 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   because this fork has neither. Ticket 10's belt `B` becomes `ToggleBeltRawGcode`, and
   `GoToDesign` is compiled out until ticket 20 defines `SLIC3R_CAD`. 7/7 suites,
   `[Shortcuts]` 376 assertions; a binding changed to `F3` survived a restart and fired.
+
+- [Original body names on import](tickets/23-import-body-names.md): `fa5f7e3db4` (#17050) is
+  hand-ported with `e56fd1ed44` and part of `d0966a0502` as `9a1e04cfbd`; four fixes or fragments it depended on
+  came along. 7/7 suites; STEP, AMF, geometry-only 3MF and project names walked.
 
 ## Out of scope
 
