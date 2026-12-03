@@ -149,6 +149,12 @@ The docs are honest about behaviour changes, not just fixes:
   bindings, but LAN printers newly bound after `#15147` require re-entering the access code once.
 - A 23rd UI language appears: **Basque (Euskara)**, listed in Preferences → Language. It arrives
   with the upstream catalog snapshot and upstream's own opt-in (`f894d08881`).
+- Keyboard shortcuts can be rebound (Preferences → Control → Keyboard; [ticket 22](tickets/22-assignable-shortcuts.md)).
+  The defaults are unchanged, with these exceptions. `Ctrl+Q` quits on Windows. `Ctrl+Tab` /
+  `Ctrl+Shift+Tab` cycle the main tabs. `Ctrl+1`…`Ctrl+4` typed in a settings field no longer
+  switch tabs: AltGr layouts typed `{ ~ #` through that path. Unbound "Go to the … tab" shortcuts
+  are available. A binding saved by this build lands in a `shortcuts` section of `OrcaSlicer.conf`,
+  which older builds ignore.
 - Once [tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)
   land, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
   B-rep fallbacks so older builds still open the `.3mf`, and zero auto-execution on load),
@@ -462,6 +468,13 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   config-schema`, and adds `pnp_cli scad {inspect, eval}` with structured JSON spans. Graduated
   into fork-native **PR G**: [ticket 27](tickets/27-pnp-scad-cli-prerequisites.md) (unblocked now)
   → [ticket 28](tickets/28-design-tab-openscad-and-windows-mcp.md) (blocked by 20, 27).
+
+- [Assignable keyboard shortcuts](tickets/22-assignable-shortcuts.md): `824b216f18` (#15706) plus
+  six follow-ups landed as **`0096d7da01`**. One registry now handles key dispatch, menu labels and
+  a rebindable dialog (Preferences → Control → Keyboard). Speed Dial and Publish 3MF are dropped
+  because this fork has neither. Ticket 10's belt `B` becomes `ToggleBeltRawGcode`, and
+  `GoToDesign` is compiled out until ticket 20 defines `SLIC3R_CAD`. 7/7 suites,
+  `[Shortcuts]` 376 assertions; a binding changed to `F3` survived a restart and fired.
 
 ## Out of scope
 
