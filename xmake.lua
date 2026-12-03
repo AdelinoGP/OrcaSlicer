@@ -102,6 +102,11 @@ option("slic3r_gui")
     set_description("Compile with GUI components (OpenGL, wxWidgets)")
 option_end()
 
+option("slic3r_cad")
+    set_default(true)
+    set_description("Compile OrcaSlicer with the parametric Design/CAD tab")
+option_end()
+
 option("pnp_bundle_cli")
     set_default(true)
     set_description("Stage and install the pnp_cli backend beside the OrcaSlicer executable")
@@ -137,6 +142,10 @@ option_end()
 
 if has_config("slic3r_gui") then
     add_defines("SLIC3R_GUI")
+end
+
+if has_config("slic3r_cad") then
+    add_defines("SLIC3R_CAD")
 end
 
 -- ------------------------------------------------------------ dependencies
@@ -624,6 +633,9 @@ target("libslic3r")
         "src/libslic3r/MeshBoolean.cpp",
         "src/libslic3r/TryCatchSignal.cpp",
         "src/libslic3r/Triangulation.cpp")
+    if not has_config("slic3r_cad") then
+        remove_files("src/libslic3r/CAD/**.cpp")
+    end
     -- libnest2d is a single translation unit whose CMake target links back to
     -- libslic3r (cyclic for xmake add_deps); compile it into libslic3r instead
     add_files("deps_src/libnest2d/src/libnest2d.cpp")
@@ -645,7 +657,10 @@ target("libslic3r")
 
     -- vendored static deps (public include dirs propagate from each target)
     add_deps("admesh", "clipper", "Clipper2", "glu-libtess", "mcut",
-        "miniz", "qoi", "semver", "libslic3r_cgal", "slvs")
+        "miniz", "qoi", "semver", "libslic3r_cgal")
+    if has_config("slic3r_cad") then
+        add_deps("slvs")
+    end
 
     -- direct conan deps (mirrors src/libslic3r/CMakeLists.txt link list;
     -- freetype/tcl arrive via the opencascade closure)
@@ -694,6 +709,9 @@ target("libslic3r_gui")
         "src/slic3r/GUI/Gizmos/GLGizmoText.cpp",
         "src/slic3r/GUI/SysInfoDialog.cpp",
         "src/slic3r/GUI/WebUpdatePlugin.cpp")
+    if not has_config("slic3r_cad") then
+        remove_files("src/slic3r/GUI/CAD/**.cpp")
+    end
     if is_plat("macosx") then
         -- upstream src/slic3r/CMakeLists.txt: APPLE swaps wxMediaCtrl2.cpp
         -- for the .mm variant (the header selects the wxWindow-based one
@@ -1290,6 +1308,12 @@ target(suite .. "_tests")
         -- commented out in tests/libslic3r/CMakeLists.txt:29 — it exercises
         -- sla::RasterBase, and SLA is removed from this fork
         remove_files("tests/libslic3r/test_png_io.cpp")
+        if not has_config("slic3r_cad") then
+            remove_files(
+                "tests/libslic3r/test_slvs_*.cpp",
+                "tests/libslic3r/test_sketchedit.cpp",
+                "tests/libslic3r/test_caddocument.cpp")
+        end
     end
     add_rules("pnp.test", "pnp.conan.dlls")
     add_deps("libslic3r", "Catch2WithMain")
@@ -1308,6 +1332,9 @@ target("slic3rutils_tests")
     set_group("tests")
     set_default(false)
     add_files("tests/slic3rutils/*.cpp")
+    if not has_config("slic3r_cad") then
+        remove_files("tests/slic3rutils/test_design_sketch_tool.cpp")
+    end
     add_rules("pnp.test", "pnp.conan.dlls")
     -- Catch2WithMain first: the minilzo target compiles deps_src/minilzo/testmini.c,
     -- whose main() otherwise wins over the test runner's. See the harness note in

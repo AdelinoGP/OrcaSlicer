@@ -124,6 +124,13 @@ void Button::SetPaddingSize(const wxSize& size)
     messureSize();
 }
 
+void Button::SetIconSpacing(int spacing)
+{
+    m_icon_spacing = spacing;
+    messureSize();
+    Refresh();
+}
+
 void Button::SetTextColor(StateColor const& color)
 {
     text_color = color;
@@ -299,7 +306,7 @@ void Button::render(wxDC& dc)
     else
         icon = inactive_icon;
     wxSize padding = this->paddingSize;
-    int spacing = 5;
+    int spacing = m_icon_spacing;
     // Wrap text
     auto text = GetLabel();
     if (vertical && textSize.x + padding.x * 2 > size.x) {
@@ -384,9 +391,9 @@ void Button::messureSize()
         if (szContent.y > 0) {
             //BBS norrow size between text and icon
             if (vertical)
-                szContent.y += 5;
+                szContent.y += m_icon_spacing;
             else
-                szContent.x += 5;
+                szContent.x += m_icon_spacing;
         }
         wxSize szIcon = this->active_icon.GetBmpSize();
         if (vertical) {

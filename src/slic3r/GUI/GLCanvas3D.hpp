@@ -2,6 +2,7 @@
 #define slic3r_GLCanvas3D_hpp_
 
 #include <stddef.h>
+#include <functional>
 #include <memory>
 #include <chrono>
 #include <cstdint>
@@ -57,6 +58,9 @@ class Bed3D;
 class PartPlateList;
 // PNP fork (F09): canvas holds the PnpSlicingProcess (pnp_cli seam).
 class PnpSlicingProcess;
+#ifdef SLIC3R_CAD
+class DesignSketchTool;   // Design tab: interactive 2D sketch tool
+#endif
 struct KeyChord;
 
 #if ENABLE_RETINA_GL
@@ -540,9 +544,41 @@ private:
     mutable Vec2i32 m_canvas_toolbar_pos = {140, 5};
     mutable float m_sc{1};
     mutable float m_paint_toolbar_width;
+    bool m_collapse_toolbar_enabled{true};
+    // The collapse button of a sidebar other than Prepare's, from set_collapse_toolbar().
+    GLToolbar*                    m_collapse_toolbar{nullptr};
+    std::function<CollapseSide()> m_collapse_side;
+    bool m_plate_chrome_enabled{true};
+    // This canvas is the Design tab's. Its bed stays at the printer bed's home whichever plate is
+    // current, with the world-axis triad and a CAD grid at the bed centre (= modeling origin) in
+    // place of the corner triad and the plate grid, and the plate data it reads (exclude areas,
+    // the current plate's box) moved onto that bed. Default false leaves the editor tabs untouched.
+    bool m_design_canvas{false};
+    // Design tab: draw the printer bed and its plate grid at all. Default true, so the
+    // main editor is untouched; the Design tab lets the user hide it to model without a bed.
+    bool m_show_bed{true};
+    // Design tab: draw the outline where a volume crosses the bed. GLVolume::SinkingContours slices
+    // the plater model's mesh by the volume's ids, so a canvas over its own Model must turn it off.
+    bool m_sinking_contours_enabled{true};
+    // Design tab: CAD grid drawn on the bed plane in place of the plate's corner-origin grid.
+    // Two GLModels (10 mm minor / 50 mm major) generated from the bed centre so a line passes
+    // exactly through the modeling origin; built once and rebuilt only when the bed shape changes.
+    GLModel m_cad_grid_minor;
+    GLModel m_cad_grid_major;
+    // Geometry the CAD grid models were last built from, so they are rebuilt on bed-shape change
+    // rather than every frame.
+    BoundingBoxf m_cad_grid_bb;
+    Vec2d        m_cad_grid_center;
+    bool         m_cad_grid_valid{false};
+#ifdef SLIC3R_CAD
+    DesignSketchTool* m_design_sketch_tool{nullptr};
+#endif
 
     //BBS: add canvas type for assemble view usage
     ECanvasType m_canvas_type;
+    // Objects drawn with the phong shader's studio lighting whatever the realistic-view settings
+    // (the Design tab's canvas). Off for every canvas of the slicer, which render as before.
+    bool m_studio_lighting{false};
     std::array<ClippingPlane, 2> m_clipping_planes;
     ClippingPlane m_camera_clipping_plane;
     bool m_use_clipping_planes;
@@ -792,6 +828,7 @@ public:
 
     void set_context(wxGLContext* context) { m_context = context; }
     void set_type(ECanvasType type) { m_canvas_type = type; }
+    void set_studio_lighting(bool on) { m_studio_lighting = on; }
     ECanvasType get_canvas_type() { return m_canvas_type; }
 
     wxGLCanvas* get_wxglcanvas() { return m_canvas; }
@@ -931,6 +968,22 @@ public:
     void enable_assemble_view_toolbar(bool enable);
     void enable_return_toolbar(bool enable);
     void enable_separator_toolbar(bool enable);
+    void enable_collapse_toolbar(bool enable);
+    // A canvas beside a sidebar other than Prepare's shows that sidebar's collapse button: `toolbar`,
+    // set up with setup_collapse_toolbar(), on the edge `side` reports. Call before the canvas is
+    // initialized, which loads the toolbar's background.
+    void set_collapse_toolbar(GLToolbar* toolbar, std::function<CollapseSide()> side);
+    void enable_plate_chrome(bool enable);
+    void set_design_canvas(bool b) { m_design_canvas = b; }
+    void set_show_bed(bool b) { m_show_bed = b; }
+    bool get_show_bed() const { return m_show_bed; }
+    void enable_sinking_contours(bool enable) { m_sinking_contours_enabled = enable; }
+#ifdef SLIC3R_CAD
+    void set_design_sketch_tool(DesignSketchTool* tool) { m_design_sketch_tool = tool; }
+    DesignSketchTool* get_design_sketch_tool() const { return m_design_sketch_tool; }
+    // The Design tab frames what it selects itself (DesignCanvas::zoom_to_box), as the Fit button does.
+    void zoom_to_box(const BoundingBoxf3& box) { _zoom_to_box(box); }
+#endif
     void enable_dynamic_background(bool enable) { m_dynamic_background_enabled = enable; }
     void enable_labels(bool enable) { m_labels.enable(enable); }
     void enable_slope(bool enable) { m_slope.enable(enable); }
@@ -957,6 +1010,9 @@ public:
     bool  is_collapse_toolbar_on_left() const;
     float get_collapse_toolbar_width() const;
     float get_collapse_toolbar_height() const;
+    // Right edge, in canvas pixels, of the bottom-left corner the 3D navigator and the round
+    // canvas buttons own. An overlay along the bottom edge starts past it.
+    float get_canvas_toolbar_right() const;
 
     void update_volumes_colors_by_extruder();
 
@@ -1304,6 +1360,8 @@ private:
     // BBS
     //bool _init_view_toolbar();
     bool _init_collapse_toolbar();
+    GLToolbar&   collapse_toolbar() const;
+    CollapseSide collapse_side() const;
 
     bool _set_current();
     void _resize(unsigned int w, unsigned int h);
@@ -1314,7 +1372,9 @@ private:
     void _zoom_to_box(const BoundingBoxf3& box, double margin_factor = DefaultCameraZoomToBoxMarginFactor);
     void _update_camera_zoom(double zoom);
 
-    void _refresh_if_shown_on_screen();
+    // Returns false when the canvas is not on screen yet and therefore nothing was rendered,
+    // so callers can keep it dirty instead of dropping the pending frame.
+    bool _refresh_if_shown_on_screen();
 
     void _picking_pass();
     void _rectangular_selection_picking_pass();
@@ -1334,6 +1394,12 @@ private:
     void _render_shadows(const Transform3d& view_matrix, const Transform3d& projection_matrix);
     //BBS: add part plate related logic
     void _render_platelist(const Transform3d& view_matrix, const Transform3d& projection_matrix, bool bottom, bool only_current, bool only_body = false, int hover_id = -1, bool render_cali = false, bool show_grid = true);
+    // The current plate's box (XY, at z = 0); in the Design tab, its own bed's.
+    BoundingBoxf3 _current_plate_box() const;
+    // Design tab: draw the CAD grid (minor 10 mm + major 50 mm) in place of the plate's
+    // corner-origin grid, centred on the modeling origin. Rebuilds its GLModels lazily, only
+    // when the bed shape changed.
+    void _render_cad_grid(const Transform3d& view_matrix, const Transform3d& projection_matrix);
     //BBS: add outline drawing logic
     void _render_objects(GLVolumeCollection::ERenderType type, bool with_outline = true);
     // IMEX ghost volumes owned by PartPlate, drawn through the shader the caller bound.
