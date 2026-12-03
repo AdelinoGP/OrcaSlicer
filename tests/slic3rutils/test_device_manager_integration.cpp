@@ -77,13 +77,9 @@ public:
         return send_message(std::move(dev_id), std::move(json_str), qos, flag);
     }
 
-    void set_printer_ca_file(const std::string& /*dev_id*/, const std::string& ca_file) override
+    int connect_printer(const PrinterConnectionParams& params) override
     {
-        connected_ca_file = ca_file;
-    }
-
-    int connect_printer(std::string /*dev_id*/, std::string /*dev_ip*/, std::string /*username*/, std::string /*password*/, bool /*use_ssl*/) override
-    {
+        connected_ca_file = params.ca_file;
         return 0;
     }
 

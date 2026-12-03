@@ -27,6 +27,8 @@
 #include <cstddef>
 #include <set>
 #include <slic3r/GUI/DeviceManager.hpp>
+#include "slic3r/GUI/DeviceCore/DevManager.h"
+#include "slic3r/GUI/GUI_App.hpp"
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -198,11 +200,6 @@ void BBLPrinterAgent::trust_ca_file(const std::string& dev_id, const std::string
         BOOST_LOG_TRIVIAL(warning) << "BBLPrinterAgent: set_cert_file(" << cert_dir << ") failed, ret = " << ret;
 }
 
-void BBLPrinterAgent::set_printer_ca_file(const std::string& dev_id, const std::string& ca_file)
-{
-    trust_ca_file(dev_id, ca_file);
-}
-
 std::string BBLPrinterAgent::to_orca_filament_id(const std::string& printer_filament_id) const
 {
     const auto& map = bambu_filament_id_map().to_orca;
@@ -262,13 +259,24 @@ int BBLPrinterAgent::send_message(std::string dev_id, std::string json_str, int 
     return -1;
 }
 
-int BBLPrinterAgent::connect_printer(std::string dev_id, std::string dev_ip, std::string username, std::string password, bool use_ssl)
+int BBLPrinterAgent::connect_printer(const PrinterConnectionParams& params)
 {
     auto& plugin = BBLNetworkPlugin::instance();
     auto agent = plugin.get_agent();
     auto func = plugin.get_connect_printer();
     if (func && agent) {
-        return func(agent, dev_id, dev_ip, username, password, use_ssl);
+        // The plug-in's MQTT TLS choice is a property of the Bambu machine, not of the print host address.
+#if !BBL_RELEASE_TO_PUBLIC
+        const bool use_ssl_for_mqtt = GUI::wxGetApp().app_config && GUI::wxGetApp().app_config->get_bool("enable_ssl_for_mqtt");
+#else
+        bool use_ssl_for_mqtt = true;
+        if (auto* dev_manager = GUI::wxGetApp().getDeviceManager()) {
+            if (auto* machine = dev_manager->get_my_machine(params.dev_id))
+                use_ssl_for_mqtt = machine->local_use_ssl;
+        }
+#endif
+        trust_ca_file(params.dev_id, params.ca_file);
+        return func(agent, params.dev_id, params.host, params.username, params.password, use_ssl_for_mqtt);
     }
     return -1;
 }

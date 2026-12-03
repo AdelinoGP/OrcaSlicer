@@ -149,6 +149,11 @@ static unordered_map<int, wxString> s_ams_display_formats = {
 
 wxString DevAms::GetDisplayName() const
 {
+    if (!m_display_name.empty())
+    {
+        return wxString::FromUTF8(m_display_name);
+    }
+
     wxString ams_display_format;
     // GetAmsType() maps AMS_LITE_MIXED -> AMS_LITE so N9 shows the AMS-Lite name.
     auto iter = s_ams_display_formats.find(GetAmsType());
@@ -513,6 +518,8 @@ void DevFilaSystemParser::ParseV1_0(const json& jj, MachineObject* obj, DevFilaS
                     /*set ams type flag*/
                     curr_ams->SetAmsType(type_id);
 
+                    DevJsonValParser::ParseVal(*it, "display_name", curr_ams->m_display_name, std::string());
+
                     // Refresh the switch-aware extruder binding on every push (both create and
                     // update paths) so it can't go stale after an AMS is re-homed to another
                     // extruder. Without the switch the set holds the single bound extruder and
@@ -761,9 +768,9 @@ void DevFilaSystemParser::ParseV1_0(const json& jj, MachineObject* obj, DevFilaS
                             {
                                 curr_tray->remain = -1;
                             }
-                            if (tray_it->contains("tray_slot_placeholder")) {
-                                curr_tray->is_slot_placeholder = true;
-                            }
+                            // The tray objects are reused across status updates. Reset this
+                            // state when a previously empty slot receives a filament again.
+                            curr_tray->is_slot_placeholder = tray_it->contains("tray_slot_placeholder");
                             int ams_id_int = 0;
                             int tray_id_int = 0;
                             try

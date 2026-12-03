@@ -31,7 +31,7 @@ public:
 
     // Communication
     int send_message(std::string dev_id, std::string json_str, int qos, int flag) override;
-    int connect_printer(std::string dev_id, std::string dev_ip, std::string username, std::string password, bool use_ssl) override;
+    int connect_printer(const PrinterConnectionParams& params) override;
     int disconnect_printer() override;
     int send_message_to_printer(std::string dev_id, std::string json_str, int qos, int flag) override;
 
@@ -114,7 +114,6 @@ public:
     // Sets the CA file the plug-in's cert folder trusts for dev_id; an empty ca_file removes it.
     static void trust_ca_file(const std::string& dev_id, const std::string& ca_file);
 
-    void set_printer_ca_file(const std::string& dev_id, const std::string& ca_file) override;
     std::string default_lan_username() const override { return "bblp"; }
 
 private:

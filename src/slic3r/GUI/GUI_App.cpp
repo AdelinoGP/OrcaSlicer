@@ -3985,6 +3985,11 @@ void GUI_App::select_machine(const std::string& agent_id)
         }
     }
 
+    // Orca: the print dialog blocks a printer whose type differs from the preset's model id, so the
+    // type must be that id, not the model name. A model no vendor profile lists has no id; the
+    // dialog accepts any printer then, and the name stays.
+    const std::string model_id = preset_bundle->printers.get_edited_preset().get_printer_type(preset_bundle);
+
     // If machine doesn't exist, create it first
     if (!existing) {
         BBLocalMachine machine;
@@ -3992,7 +3997,7 @@ void GUI_App::select_machine(const std::string& agent_id)
         // We use dev_id as dev_ip to store the address (host:port)
         machine.dev_ip = dev_id;
         machine.dev_name = dev_id;
-        machine.printer_type = preset.config.opt_string("printer_model");
+        machine.printer_type = model_id.empty() ? preset.config.opt_string("printer_model") : model_id;
 
         existing = m_device_manager->insert_local_device(
             machine, "lan", "free", "", access_code);
@@ -4005,6 +4010,11 @@ void GUI_App::select_machine(const std::string& agent_id)
     } else if (agent_id == MOONRAKER_PRINTER_AGENT_ID && existing->printer_agent_id == agent_id &&
                (!existing->has_access_right() || existing->get_access_code() != access_code)) {
         existing->set_access_code(access_code);
+    }
+    // Entries saved before held the model name; this printer's preset gives the id to repair them.
+    if (!model_id.empty() && existing->printer_agent_id == agent_id && existing->printer_type != model_id) {
+        existing->printer_type = model_id;
+        DeviceManager::update_local_machine(*existing, app_config);
     }
     existing->local_use_ssl = boost::istarts_with(print_host, "https://");
 
