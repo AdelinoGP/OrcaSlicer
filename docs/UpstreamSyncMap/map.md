@@ -159,6 +159,11 @@ The docs are honest about behaviour changes, not just fixes:
   ([ticket 23](tickets/23-import-body-names.md)). New installs default to splitting STEP compounds;
   existing configs keep their setting, and multi-body parts then keep Orca's names. Splitting now
   also imports surface bodies that were dropped before.
+- The parametric **Design** tab is available behind Preferences → General → Features →
+  *CAD feature (experimental)* (**off by default**, restart required; [ticket 20](tickets/20-design-tab-gui.md)).
+  Existing users see no Design tab until opted in; the Prepare and Design sidebars now share the
+  dockable/collapsible `AuiMgr` layout (View → *Reset Window Layout*). CAD-only `.3mf` projects
+  opened while the toggle is off warn without losing `Metadata/orca_cad.bin` on save.
 - Once [tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)
   land, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
   B-rep fallbacks so older builds still open the `.3mf`, and zero auto-execution on load),
