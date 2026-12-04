@@ -504,6 +504,18 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   `.gcode.3mf`, Box mapping, silent-printer startup and exit). Creality and Snapmaker are
   unit-tested only; no hardware.
 
+- [PnP CLI OpenSCAD prerequisites, bundling, and PnpScadRunner](tickets/27-pnp-scad-cli-prerequisites.md):
+  backend S1–S5 landed in `pinch_n_print_cli` (`795f58e0`, submodule bump `db52ea1f21`, staged via
+  `xmake pnp`) and the fork build/runner half landed as `31d13586d2`. `xtask dist --scad` +
+  `xmake` `pnp_scad` (encoded in `.pnp-stamp`) bundle SCAD-enabled `pnp_cli.exe` (`+8,045,568`
+  bytes / `+7.67 MiB`, 51.74 → 59.41 MiB) with all 4 SCAD license notices in `licenses/`.
+  `module config-schema` (wire `1.4.0`) advertises `capabilities.scad`, `pnp_cli scad {inspect,
+  eval}` emit structured JSON with byte spans over file or stdin (`-`), and wx-free
+  `PnpScadRunner` supervises timeout/cancel process-tree termination via per-call Job Objects.
+  Dropped wasmtime's unused `profiling` (`ittapi-sys`) feature to avoid MSVC `LNK2005` collisions
+  with `manifold-csg-sys` oneTBB. Rust SCAD-on/off + clippy clean; `xmake test` 7/7 green (`108`
+  new `[scad]` assertions in `pnp_runtime_tests`); `xmake package` verified. Unblocks ticket 28.
+
 ## Out of scope
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries
