@@ -97,3 +97,27 @@ TEST_CASE("A prime tower is rejected when the extruders share no printable area"
         CHECK_THAT(validate_on_two_nozzle_areas(100., 100., 1).string, Catch::Matchers::Equals(std::string()));
     }
 }
+
+// Ported with 91d9cf01d0 from tests/fff_print/test_multifilament.cpp, which this base does not have.
+// Native G-code slicing (Print::process) is removed here, so this checks Print::apply's map truncation.
+TEST_CASE("Filament maps longer than the filament list are cut to the filament count", "[Print][MultiFilament]")
+{
+    DynamicPrintConfig config = multifilament_config(2, {
+        { "nozzle_diameter",          "0.4,0.4" },
+        { "printer_extruder_id",      "1,2" },
+        { "printer_extruder_variant", "Direct Drive Standard,Direct Drive Standard" },
+        { "filament_map_mode",        "Manual" },
+        { "filament_map",             "1,2,1,1" } });
+    config.set_num_extruders(2);
+    size_flush_to_nozzles(config);
+    config.set_key_value("filament_volume_map", new ConfigOptionInts({ 0, 0, 0, 0 }));
+    config.set_key_value("filament_nozzle_map", new ConfigOptionInts({ 0, 1, 0, 0 }));
+
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config, nullptr, false);
+    print.apply(model, config);
+    CHECK(print.config().filament_map.values == std::vector<int>({ 1, 2 }));
+    CHECK(print.config().filament_volume_map.values.size() == 2);
+    CHECK(print.config().filament_nozzle_map.values.size() == 2);
+}
