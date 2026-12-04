@@ -259,6 +259,9 @@ extern bool is_absolute_path_within_root(const boost::filesystem::path &path, co
 // True if a file with this name is of a type that the desktop opens as plain content, so it cannot run code.
 // Anything unknown is not safe.
 extern bool is_safe_to_open_file_name(const std::string &file_name);
+// The files exactly one directory below root (root/<dir>/<file>). Anything else, including a file directly in
+// root, is left out. Never throws: a project archive decides what is in there.
+extern std::vector<boost::filesystem::path> files_in_subdirectories(const boost::filesystem::path &root);
 
 // Orca: custom protocal support utils
 inline bool is_orca_open(const std::string& url) { return boost::starts_with(url, "orcaslicer://open"); }

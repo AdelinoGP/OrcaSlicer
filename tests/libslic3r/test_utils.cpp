@@ -147,6 +147,34 @@ TEST_CASE("find_unused_filename gives up after 999 versions", "[Utils]") {
     CHECK(name == "model(999).3mf");
 }
 
+// A .3mf may carry a file directly under Auxiliaries/. Listing it as a directory threw on the Project
+// page's worker thread, which aborted the application.
+TEST_CASE("files_in_subdirectories skips what is not a file inside a directory", "[utils]") {
+    namespace fs = boost::filesystem;
+    ScopedTemporaryDir root;
+    fs::create_directories(root.path() / "Others" / "nested");
+    fs::create_directories(root.path() / "Model Pictures");
+    fs::create_directories(root.path() / "Assembly Guide");
+    touch(root.path() / "readme.txt");
+    touch(root.path() / "Others" / "notes.txt");
+    touch(root.path() / "Others" / "nested" / "deep.txt");
+    touch(root.path() / "Model Pictures" / "pic.png");
+
+    SECTION("a file directly in the root is skipped") {
+        std::vector<fs::path> files;
+        REQUIRE_NOTHROW(files = files_in_subdirectories(root.path()));
+        std::sort(files.begin(), files.end());
+        CHECK(files == std::vector<fs::path>{root.path() / "Model Pictures" / "pic.png", root.path() / "Others" / "notes.txt"});
+    }
+    SECTION("a root that is missing or is a file yields nothing") {
+        std::vector<fs::path> files;
+        REQUIRE_NOTHROW(files = files_in_subdirectories(root.path() / "absent"));
+        CHECK(files.empty());
+        REQUIRE_NOTHROW(files = files_in_subdirectories(root.path() / "readme.txt"));
+        CHECK(files.empty());
+    }
+}
+
 TEST_CASE("is_absolute_path_within_root accepts only entries inside the root", "[utils]") {
     namespace fs = boost::filesystem;
     ScopedTemporaryDir outer;

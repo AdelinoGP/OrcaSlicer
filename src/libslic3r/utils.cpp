@@ -1143,6 +1143,18 @@ bool is_safe_to_open_file_name(const std::string &file_name)
     return std::find(safe_extensions.begin(), safe_extensions.end(), extension) != safe_extensions.end();
 }
 
+std::vector<boost::filesystem::path> files_in_subdirectories(const boost::filesystem::path &root)
+{
+    std::vector<boost::filesystem::path> files;
+    boost::system::error_code ec;
+    // An iterator that fails to open or advance becomes the end iterator, so a non-directory is simply empty.
+    for (boost::filesystem::directory_iterator dir(root, ec), end; dir != end; dir.increment(ec))
+        for (boost::filesystem::directory_iterator file(dir->path(), ec); file != end; file.increment(ec))
+            if (boost::filesystem::is_regular_file(file->path(), ec))
+                files.push_back(file->path());
+    return files;
+}
+
 bool is_img_file(const std::string &path)
 {
 	return boost::iends_with(path, ".png") || boost::iends_with(path, ".svg");

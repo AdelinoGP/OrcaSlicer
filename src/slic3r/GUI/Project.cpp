@@ -157,7 +157,12 @@ void ProjectPanel::on_reload(wxCommandEvent& evt)
         // file info
         std::string file_path = encode_path(wxGetApp().plater()->model().get_auxiliary_file_temp_path().c_str());
         if (!file_path.empty()) {
-            files = Reload(file_path);
+            // An exception that leaves this thread aborts the application.
+            try {
+                files = Reload(file_path);
+            } catch (const std::exception &ex) {
+                BOOST_LOG_TRIVIAL(error) << "Project page: cannot list the auxiliary files: " << ex.what();
+            }
             wxGetApp().CallAfter([this, file_path, files] { m_auxiliary->Reload(file_path, files); });
         } else {
             clear_model_info();
@@ -320,8 +325,6 @@ void ProjectPanel::clear_model_info()
 
 std::map<std::string, std::vector<json>> ProjectPanel::Reload(wxString aux_path)
 {
-    std::vector<fs::path>                           dir_cache;
-    fs::directory_iterator                          iter_end;
     std::map<std::string, std::vector<json>> m_paths_list;
 
     const static std::array<wxString, 5> s_default_folders = {
@@ -352,58 +355,48 @@ std::map<std::string, std::vector<json>> ProjectPanel::Reload(wxString aux_path)
     }
 
     // Load from new path
-    for (fs::directory_iterator iter(new_aux_path); iter != iter_end; iter++) {
-        wxString path = iter->path().generic_wstring();
-        dir_cache.push_back(iter->path());
-    }
+    for (const fs::path &entry : files_in_subdirectories(new_aux_path)) {
+        json pfile_obj;
 
+        std::string file_path = entry.string();
+        fs::path file_path_obj = fs::path(entry.string());
 
-    for (auto dir : dir_cache) {
-        for (fs::directory_iterator iter(dir); iter != iter_end; iter++) {
-            if (fs::is_directory(iter->path())) continue;
+        for (auto folder : s_default_folders) {
+            auto idx = file_path.find(folder.ToStdString());
+            if (idx != std::string::npos) {
 
-            json pfile_obj;
+                wxStructStat strucStat;
+                wxString file_name = encode_path(file_path.c_str());
+                wxStat(file_name, &strucStat);
+                wxFileOffset filelen = strucStat.st_size;
 
-            std::string file_path = iter->path().string();
-            fs::path file_path_obj = fs::path(iter->path().string());
+                pfile_obj["_filepath"] = file_path;
+                pfile_obj["filename"] = wxGetApp().url_encode(file_path_obj.filename().string().c_str());
+                pfile_obj["size"] = formatBytes((unsigned long)filelen);
 
-            for (auto folder : s_default_folders) {
-                auto idx = file_path.find(folder.ToStdString());
-                if (idx != std::string::npos) {
-                    
-                    wxStructStat strucStat;
-                    wxString file_name = encode_path(file_path.c_str());
-                    wxStat(file_name, &strucStat);
-                    wxFileOffset filelen = strucStat.st_size;
+                std::string file_extension = file_path_obj.extension().string();
+                boost::algorithm::to_lower(file_extension);
 
-                    pfile_obj["_filepath"] = file_path;
-                    pfile_obj["filename"] = wxGetApp().url_encode(file_path_obj.filename().string().c_str());
-                    pfile_obj["size"] = formatBytes((unsigned long)filelen);
+                //image
+                if (file_extension == ".jpg"    ||
+                    file_extension == ".jpeg"   ||
+                    file_extension == ".pjpeg"  ||
+                    file_extension == ".png"    ||
+                    file_extension == ".jfif"   ||
+                    file_extension == ".pjp"    ||
+                    file_extension == ".webp"   ||
+                    file_extension == ".bmp")
+                {
 
-                    std::string file_extension = file_path_obj.extension().string();
-                    boost::algorithm::to_lower(file_extension);
-
-                    //image
-                    if (file_extension == ".jpg"    ||
-                        file_extension == ".jpeg"   ||
-                        file_extension == ".pjpeg"  ||
-                        file_extension == ".png"    ||
-                        file_extension == ".jfif"   ||
-                        file_extension == ".pjp"    ||
-                        file_extension == ".webp"   ||
-                        file_extension == ".bmp")
-                    {
-
-                        wxString base64_str = to_base64(file_path);
-                        pfile_obj["filepath"] = base64_str.ToStdString();
-                        m_paths_list[folder.ToStdString()].push_back(pfile_obj);
-                        break;
-                    }
-                    else {
-                        pfile_obj["filepath"] = wxGetApp().url_encode(file_path);
-                        m_paths_list[folder.ToStdString()].push_back(pfile_obj);
-                        break;
-                    }
+                    wxString base64_str = to_base64(file_path);
+                    pfile_obj["filepath"] = base64_str.ToStdString();
+                    m_paths_list[folder.ToStdString()].push_back(pfile_obj);
+                    break;
+                }
+                else {
+                    pfile_obj["filepath"] = wxGetApp().url_encode(file_path);
+                    m_paths_list[folder.ToStdString()].push_back(pfile_obj);
+                    break;
                 }
             }
         }
