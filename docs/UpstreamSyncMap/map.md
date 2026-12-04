@@ -264,7 +264,7 @@ The docs are honest about behaviour changes, not just fixes:
 | 30 | [Project page abort (`0xc0000409`) on `.3mf` files containing `Auxiliaries/`](tickets/30-project-page-auxiliaries-abort.md) | — | fork-local bug |
 | 31 | [xmake build-harness fixes — Windows default target and `resources/` refresh](tickets/31-xmake-default-target-and-resources-refresh.md) | — | fork-local build |
 | 32 | [`AppConfig::load` Windows abort on `.conf` ending at `}` with no trailing line](tickets/32-appconfig-load-trailing-brace-abort.md) | — | fork-local bug |
-| 33 | [Key press before the 3D view initializes crashes](tickets/33-gizmo-shortcut-before-init-crash.md) | — | fork-local bug (ticket 22 port) |
+| 33 | [Key press before the 3D view initializes crashes](tickets/33-gizmo-shortcut-before-init-crash.md) | — | #16268 |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -558,6 +558,10 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   `resources/` is a junction, or a copy mirrored on every build. xmake's recursive remove follows
   that link into the source tree; see `AGENTS.md`. 7/7 suites and `xmake package` green.
 
+- [Key press before the 3D view initializes](tickets/33-gizmo-shortcut-before-init-crash.md):
+  found during ticket 31's launch check; fixed by picking upstream `a28c9c3a82` (`b6de2fca5e`),
+  a guard the survey had not picked up. Reproduced before and survived after; 7/7 suites green.
+
 ## Out of scope (graduated to fork-local tickets)
 
 The pre-existing fork-local defects below are not upstream picks, so they were kept out of the
@@ -575,7 +579,3 @@ upstream-sync PRs; each now has its own follow-up ticket:
   [ticket 15](tickets/15-devicecore-follow-ups.md#gaps) while hand-editing a fixture; dates from
   the BambuStudio import and is unchanged at upstream head. Tracked in
   [ticket 32](tickets/32-appconfig-load-trailing-brace-abort.md).
-- A key press before the 3D view first initializes crashes in `open_gizmo_by_shortcut`: the
-  [ticket 22](tickets/22-assignable-shortcuts.md) hand port dropped upstream's `m_gizmos.empty()`
-  guard. Seen during ticket 31's launch check. Tracked in
-  [ticket 33](tickets/33-gizmo-shortcut-before-init-crash.md).

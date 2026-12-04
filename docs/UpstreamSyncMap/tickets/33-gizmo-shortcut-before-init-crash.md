@@ -1,8 +1,8 @@
 ---
 title: Key press before the 3D view initializes crashes in open_gizmo_by_shortcut
-status: open
+status: closed
 type: implementation
-assignee: ""
+assignee: "claude-code"
 blocked-by: []
 ---
 
@@ -22,14 +22,12 @@ Crash log stack: `GLCanvas3D::on_key` -> `handle_shortcut` ->
 
 `GLGizmosManager::open_gizmo_by_shortcut` reads `m_gizmos[Emboss]`, but `m_gizmos` is filled by
 `GLGizmosManager::init()` at the canvas's first GL initialization. `Emboss` is index 10, which
-matches the `0x50` read. Upstream head `808dd7dff8` guards with `!m_enabled || m_gizmos.empty()`;
-the fork's hand port in `0096d7da01` ([ticket 22](22-assignable-shortcuts.md)) has only
-`!m_enabled`.
+matches the `0x50` read.
 
 ## Scope
 
-1. Restore the `m_gizmos.empty()` guard.
-2. Check the rest of the `0096d7da01` hand port for other dropped guards on the key path.
+1. Guard the gizmo list on this path.
+2. Check other keys on the pre-initialization canvas for the same hazard.
 
 ## Verification
 
@@ -40,3 +38,30 @@ the fork's hand port in `0096d7da01` ([ticket 22](22-assignable-shortcuts.md)) h
 ## Done when
 
 The key press is ignored instead of crashing, and the fix is committed on `pnp/main`.
+
+## Answer
+
+**Correction.** This ticket first said the ticket 22 hand port dropped upstream's guard. It did
+not: upstream's `824b216f18` has the same unguarded read. The guard is a later upstream fix,
+`a28c9c3a82` (#16268), which the survey had not picked up.
+
+**Fix.** `git cherry-pick -x a28c9c3a82`, clean, landed `b6de2fca5e`. `reset_all_states`,
+`open_gizmo`, `open_gizmo_by_shortcut` and `activate_gizmo` return early on an empty list.
+
+### Verification
+
+Windows x64, build tree, scratch `--datadir`.
+
+- Reproduced before the fix: `M` posted to the three unrendered `wxGLCanvas` windows crashed with
+  the same `c0000005`, `0x50` and stack.
+- After the fix the same post is survived, and so is a further sweep of 72 unmodified keys
+  (letters, digits, navigation, editing, function and punctuation keys):
+  [running-after-key-sweep.png](../assets/33/running-after-key-sweep.png).
+- `xmake -j4` green; `xmake test` 7/7.
+
+### Gaps
+
+- No automated test: `GLGizmosManager` needs a live canvas.
+- Modified chords were not posted. Opening a gizmo by shortcut after initialization was not
+  walked; the new guards act only on an empty list.
+- The gizmo-init-failure path named by upstream was not forced.
