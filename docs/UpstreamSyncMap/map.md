@@ -224,9 +224,9 @@ The docs are honest about behaviour changes, not just fixes:
     + `PnpScadRunner`) and 28 (Design tab + Prepare import + Windows `McpControl` + SCAD tools).
     Ticket 24 is a closed grilling and carries no code.
   One PR carrying everything would serve none of these reviews.
-- **Runner-ups deferred.** Twelve lower-priority crash fixes named in the ledger are not
-  applicability-checked and have no ticket yet. "No ceiling" admits them; they queue behind the
-  14 tickets here rather than being surveyed twice.
+- **Runner-ups ticketed:** the 10 remaining lower-priority crash/UI fixes named in the ledger
+  (2 of the original 12 already landed in ticket 15) are now tracked in
+  [ticket 29](tickets/29-runner-up-crash-fixes.md) for applicability checking and porting.
 
 ## Tickets
 
@@ -260,6 +260,10 @@ The docs are honest about behaviour changes, not just fixes:
 | 26 | [Non-Bambu built-in printer agents sync (Moonraker, Qidi, Creality, Snapmaker)](tickets/26-non-bambu-printer-agents-sync.md) | 25 | #16723 + ~19 agent fixes |
 | 27 | [PnP CLI OpenSCAD prerequisites, bundling, and PnpScadRunner](tickets/27-pnp-scad-cli-prerequisites.md) | 24 | fork-native (`pnp_cli` S1–S5) |
 | 28 | [OpenSCAD in the Design tab, Prepare import, and Windows McpControl](tickets/28-design-tab-openscad-and-windows-mcp.md) | 20, 27 | fork-native (Design + Prepare + MCP) |
+| 29 | [Runner-up crash and UI fixes (deferred ledger triage and port)](tickets/29-runner-up-crash-fixes.md) | — | 10 deferred picks |
+| 30 | [Project page abort (`0xc0000409`) on `.3mf` files containing `Auxiliaries/`](tickets/30-project-page-auxiliaries-abort.md) | — | fork-local bug |
+| 31 | [xmake build-harness fixes — Windows default target and `resources/` refresh](tickets/31-xmake-default-target-and-resources-refresh.md) | — | fork-local build |
+| 32 | [`AppConfig::load` Windows abort on `.conf` ending at `}` with no trailing line](tickets/32-appconfig-load-trailing-brace-abort.md) | — | fork-local bug |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -533,19 +537,20 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   OrcaSlicer_app_gui` and `xmake test` 7/7 green; all five GUI & Windows `AF_UNIX` MCP
   walkthrough scenarios verified with 10 screenshots in `assets/28/`.
 
-## Out of scope
+## Out of scope (graduated to fork-local tickets)
+
+The pre-existing fork-local defects below are not upstream picks, so they were kept out of the
+upstream-sync PRs; each now has its own follow-up ticket:
 
 - The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries
   `Auxiliaries/` — reproduced on the portable package built before [ticket 02](tickets/02-security-hand-ports.md#gaps),
-  so pre-existing and not an upstream pick. It blocks the accessory-open click-through but not the
-  sync; a fork-local bug effort if wanted.
-- Two build-harness defects found by [ticket 13](tickets/13-devicecore.md#verification). First, a
-  bare `xmake -j2` reports "build ok" without compiling on Windows: the root-scope
-  `set_default("OrcaSlicer_app_gui")` at `xmake.lua:62` selects nothing, so build
-  `OrcaSlicer_app_gui` by name. Second, `after_build` copies `resources/` into the build tree
-  only when it is absent, so the copy goes stale. Neither is an upstream pick; both are
-  fork-local build fixes for a separate effort.
+  so pre-existing and not an upstream pick. Tracked in [ticket 30](tickets/30-project-page-auxiliaries-abort.md).
+- Two build-harness defects found by [ticket 13](tickets/13-devicecore.md#verification): bare
+  `xmake -j2` is a no-op on Windows (`set_default("OrcaSlicer_app_gui")` at `xmake.lua:62`
+  selects nothing), and `after_build` (`xmake.lua:932-942`) skips refreshing `resources/` once
+  present. Tracked in [ticket 31](tickets/31-xmake-default-target-and-resources-refresh.md).
 - `AppConfig::load` on Windows aborts with "invalid string position" when the conf ends at `}`
-  with no trailing line (`substr(last_pos+2)`). Found by [ticket 15](tickets/15-devicecore-follow-ups.md#gaps)
-  while hand-editing a fixture. The code dates from the BambuStudio import and is unchanged at
-  upstream head, so it is not an upstream pick.
+  with no trailing line (`substr(last_pos+2)` at `src/libslic3r/AppConfig.cpp:744,769`). Found by
+  [ticket 15](tickets/15-devicecore-follow-ups.md#gaps) while hand-editing a fixture; dates from
+  the BambuStudio import and is unchanged at upstream head. Tracked in
+  [ticket 32](tickets/32-appconfig-load-trailing-brace-abort.md).

@@ -472,9 +472,10 @@ Print Plate abort on multi-nozzle printers without a physical extruder map), `d8
 `test_dev_mapping` and `test_preset_bundle_loading` cases added by hand. Upstream's
 `test_printer_agent.cpp` is not ported (plugin and reverted-flag cases). 7/7 green.
 
-## Deferred — named, not applicability-checked, no ticket
+## Deferred — named, not applicability-checked (ticket 29)
 
-(`176bb6062f` and `8d528b2a8f` moved to ticket 15.)
+(`176bb6062f` and `8d528b2a8f` moved to ticket 15; the remaining 10 picks are tracked in
+[ticket 29](tickets/29-runner-up-crash-fixes.md).)
 
 `42009cf385` Flatpak thumbnail crash (`GLCanvas3D`) · `87a5d20d4c` GTK startup crash (`Tab.cpp`) ·
 `91db25f2cf` Measure-tool crash (133+/140− rewrite) · `24cf1c6bcc` user-printer parent preset
