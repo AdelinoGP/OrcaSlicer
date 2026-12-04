@@ -472,17 +472,29 @@ Print Plate abort on multi-nozzle printers without a physical extruder map), `d8
 `test_dev_mapping` and `test_preset_bundle_loading` cases added by hand. Upstream's
 `test_printer_agent.cpp` is not ported (plugin and reverted-flag cases). 7/7 green.
 
-## Deferred — named, not applicability-checked (ticket 29)
+### Ticket 29 — Runner-up crash and UI fixes (closed 2026-12-04)
 
-(`176bb6062f` and `8d528b2a8f` moved to ticket 15; the remaining 10 picks are tracked in
-[ticket 29](tickets/29-runner-up-crash-fixes.md).)
+All 10 remaining deferred picks (`176bb6062f` and `8d528b2a8f` from the original 12 already
+landed in ticket 15) were applicability-checked against `pnp/main` with
+`git show <sha> --format= | git apply --3way --check -v --exclude='tests/*'` and landed as 10
+commits (2 CLEAN, 8 CONFLICT hand-ports).
 
-`42009cf385` Flatpak thumbnail crash (`GLCanvas3D`) · `87a5d20d4c` GTK startup crash (`Tab.cpp`) ·
-`91db25f2cf` Measure-tool crash (133+/140− rewrite) · `24cf1c6bcc` user-printer parent preset
-crash · `16efd3458b` 3MF backup lock · `808dd7dff8` OBJ import with decimal comma (macOS) ·
-`3f90d6ccf6` Export Preset Bundle list · `97e2d0a6e6` `Notebook.hpp` page-hide bug ·
-`755af907c6` GLCanvas pan/rotate selection · `91d9cf01d0` fewer-filaments slice crash (its test
-file is absent here).
+| SHA | Date | Disposition | Landed as | Source | Note |
+|---|---|---|---|---|---|
+| `42009cf385` (#15873) | 09-24 | Adopted | `18226e7846` | CLEAN | Adds `_set_shown_canvas_current()` for thumbnail rendering (`GLCanvas3D.{hpp,cpp}`); no tests; Flatpak/WebKitGTK path unverifiable on Windows |
+| `24cf1c6bcc` (#16579) | 10-19 | Adopted | `f735b050d9` | CLEAN | Null-base fallback in `get_selected_preset_base()` (`Preset.hpp`) and `CreatePresetsDialog.cpp`; test in `test_preset_bundle_loading.cpp` applied cleanly (5 assertions) |
+| `87a5d20d4c` (#15876) | 09-24 | Adopted (hand-port) | `a568433461` | CONFLICT | `Tab.cpp`: context-only conflict with fork's `refresh_pnp_preserved_page()`; `#ifdef __WXGTK__` hide/`ScopeGuard` placed immediately before `m_active_page->activate()`. No tests; GTK path unverifiable on Windows |
+| `3f90d6ccf6` (#17830) | 11-24 | Adopted (hand-port) | `3f04142875` | CONFLICT | `CreatePresetsDialog.cpp`: include-block context drift only; `wxSYS_HSCROLL_Y` height reservation applied verbatim. No tests |
+| `97e2d0a6e6` (#17739) | 11-21 | Adopted (hand-port) | `f5a07368eb` | CONFLICT | `Notebook.hpp`: whitespace-only conflict on `m_pageNames` comment; `DoSetSelection`/`DoShowPage` guard applied verbatim. No tests; Wayland mutter bug unverifiable on Windows |
+| `755af907c6` (#17432) | 11-24 | Adopted (hand-port) | `431dfc8ed1` | CONFLICT | `GLCanvas3D.cpp` CLEAN; `GLCanvas3D.hpp` context-only conflict (`down_on_toolbar` absent here). No tests |
+| `16efd3458b` (#16431) | 10-14 | Adopted (hand-port) | `8ddeeee2da` | CONFLICT | `bbs_3mf.cpp`: fork predates non-throwing `error_code` probes in `has_restore_data()`, so `boost::system::error_code ec` was added to the three `exists()` calls alongside the lock-claiming fix. All 3 new `has_restore_data` test cases ported into `test_3mf.cpp` (18 assertions on Windows; non-WIN32 chmod test `#ifndef _WIN32`-guarded; 1-line hunk on absent earlier probe test omitted) |
+| `91d9cf01d0` (#17774) | 11-23 | Adopted (hand-port) | `d347fe86f7` | CONFLICT | `Tab.cpp` CLEAN; `PrintApply.cpp` context-only drift (fork predates nozzle-range normalization block). Upstream `tests/fff_print/test_multifilament.cpp` is absent and native slicing is removed, so the `Print::apply` map-truncation test is ported into `tests/fff_print/test_print.cpp` (3 assertions) without the `gcode_body(slice(...))` assertion |
+| `808dd7dff8` (#17851) | 11-25 | Adopted (hand-port) | `51e9b3fefb` | CONFLICT | `LocalesUtils.{hpp,cpp}` (`atof_decimal_point` absent here) and `objparser.cpp` (line drift); all 36 `strtod` calls replaced with `Slic3r::strtod_decimal_point`. All tests ported (`ProcessCommaNumericLocale`, `test_locales_utils.cpp` 22 assertions, `test_obj.cpp` 17 assertions — all executed and passed on Windows under `German_Germany.1252`) |
+| `91db25f2cf` (#17383) | 11-10 | Adopted (hand-port) | `deff501504` | CONFLICT | `GLGizmoMeasure.hpp` CLEAN; single conflict block in `GLGizmoMeasure.cpp` resolved by taking upstream's non-returning `if (m_curr_feature.has_value())` block so selected features still draw when no feature is hovered. No tests |
+
+## Deferred — named, not applicability-checked
+
+*(Empty — all 12 originally deferred picks have now landed: 2 in ticket 15 and 10 in ticket 29.)*
 
 ## Rejected — defect absent from this fork
 

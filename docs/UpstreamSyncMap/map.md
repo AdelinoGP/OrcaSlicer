@@ -537,6 +537,16 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   OrcaSlicer_app_gui` and `xmake test` 7/7 green; all five GUI & Windows `AF_UNIX` MCP
   walkthrough scenarios verified with 10 screenshots in `assets/28/`.
 
+- [Runner-up crash and UI fixes](tickets/29-runner-up-crash-fixes.md): all 10 remaining deferred
+  ledger picks landed on `pnp/main` as 10 commits (`18226e7846`, `f735b050d9`, `a568433461`,
+  `3f04142875`, `f5a07368eb`, `431dfc8ed1`, `8ddeeee2da`, `d347fe86f7`, `51e9b3fefb`,
+  `deff501504`; 2 CLEAN, 8 hand-ported), emptying the ledger's deferred list. `xmake build -j4
+  OrcaSlicer_app_gui` green; `xmake test` 7/7 green (65 new assertions across 7 cases, 0 skipped,
+  including `strtod_decimal_point` and OBJ comma-locale tests on Windows); GUI walkthrough
+  screenshots in `assets/29/` (OBJ load, Measure tool on/off-model clicks, right-drag pan and
+  Prepare/Preview tab switch). Linux/macOS/Wayland paths and three non-walked UI dialogs are
+  recorded as gaps.
+
 ## Out of scope (graduated to fork-local tickets)
 
 The pre-existing fork-local defects below are not upstream picks, so they were kept out of the
