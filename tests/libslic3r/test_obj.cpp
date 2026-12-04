@@ -1,5 +1,7 @@
 #include <catch2/catch_all.hpp>
 
+#include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/Color.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Format/OBJ.hpp"
 
@@ -19,29 +21,32 @@ struct LoadedObj
     ObjInfo      info;
 };
 
-// A tetrahedron with a material and two texture coordinates, (0.25, 0.5) and (0.75, 1).
-// Only the first face and the vt lines are varied; the other three faces reference vt 1.
-LoadedObj load_textured_tetrahedron(const std::string &first_face, const std::string &vts = "vt 0.25 0.5\nvt 0.75 1\n")
+// Loads an OBJ made of the given lines, with a material library that defines material "a".
+LoadedObj load_textured_obj(const std::string &body, const std::string &materials = "newmtl a\nKd 1 0 0\n")
 {
     ScopedTemporaryFile obj(".obj");
     ScopedTemporaryFile mtl(".mtl");
     {
         boost::nowide::ofstream out(mtl.string());
-        out << "newmtl a\nKd 1 0 0\n";
+        out << materials;
     }
     {
         boost::nowide::ofstream out(obj.string());
-        out << "mtllib " << mtl.path().filename().string() << "\n"
-            << "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\n"
-            << vts
-            << "usemtl a\n"
-            << first_face << "\n"
-            << "f 1/1 2/1 4/1\nf 1/1 4/1 3/1\nf 2/1 3/1 4/1\n";
+        out << "mtllib " << mtl.path().filename().string() << "\n" << body;
     }
     LoadedObj   loaded;
     std::string message;
     loaded.ok = load_obj(obj.string().c_str(), &loaded.mesh, loaded.info, message);
     return loaded;
+}
+
+// A tetrahedron with a material and two texture coordinates, (0.25, 0.5) and (0.75, 1).
+// Only the first face and the vt lines are varied; the other three faces reference vt 1.
+LoadedObj load_textured_tetrahedron(const std::string &first_face, const std::string &vts = "vt 0.25 0.5\nvt 0.75 1\n")
+{
+    return load_textured_obj("v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\n" + vts +
+                             "usemtl a\n" + first_face + "\n"
+                             "f 1/1 2/1 4/1\nf 1/1 4/1 3/1\nf 2/1 3/1 4/1\n");
 }
 
 } // namespace
@@ -119,4 +124,36 @@ TEST_CASE("A texture coordinate with w does not shift the indices of the ones af
     CHECK_THAT(uv[1].y(), WithinAbs(1., 1e-6));
     CHECK_THAT(uv[2].x(), WithinAbs(0.75, 1e-6));
     CHECK_THAT(uv[2].y(), WithinAbs(1., 1e-6));
+}
+
+TEST_CASE("Numbers with a decimal point load when the process locale uses a decimal comma", "[OBJ][Regression]")
+{
+    // The GUI sets the process locale from its language. On macOS 13.3 to 14.0, strtod read that locale
+    // inside the parser's CNumericLocalesSetter, so it dropped every vertex and the faces failed to load.
+    ProcessCommaNumericLocale comma;
+    if (! comma.apply())
+        SKIP("no locale with a comma decimal separator is installed");
+    const LoadedObj loaded = load_textured_obj("v 0.5 0.5 0.5 1 0.5 0.25\nv 10.5 0.5 0.5 1 0.5 0.25\n"
+                                               "v 0.5 10.5 0.5 1 0.5 0.25\nv 0.5 0.5 10.5 1 0.5 0.25\n"
+                                               "vt 0.25 0.5\n"
+                                               "usemtl a\n"
+                                               "f 1/1 3/1 2/1\nf 1/1 2/1 4/1\nf 1/1 4/1 3/1\nf 2/1 3/1 4/1\n",
+                                               "newmtl a\nKd 0.5 0.25 0.125\n");
+
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.mesh.facets_count() == 4);
+    const BoundingBoxf3 box = loaded.mesh.bounding_box();
+    for (int axis = 0; axis < 3; ++axis) {
+        CHECK_THAT(box.min[axis], WithinAbs(0.5, 1e-6));
+        CHECK_THAT(box.max[axis], WithinAbs(10.5, 1e-6));
+    }
+    REQUIRE(loaded.info.vertex_colors.size() == 4);
+    CHECK_THAT(loaded.info.vertex_colors.front()[1], WithinAbs(0.5, 1e-6));
+    CHECK_THAT(loaded.info.vertex_colors.front()[2], WithinAbs(0.25, 1e-6));
+    REQUIRE(loaded.info.face_colors.size() == 4);
+    CHECK_THAT(loaded.info.face_colors.front()[0], WithinAbs(0.5, 1e-6));
+    CHECK_THAT(loaded.info.face_colors.front()[2], WithinAbs(0.125, 1e-6));
+    REQUIRE(loaded.info.uvs.size() == 4);
+    CHECK_THAT(loaded.info.uvs.front()[0].x(), WithinAbs(0.25, 1e-6));
+    CHECK_THAT(loaded.info.uvs.front()[0].y(), WithinAbs(0.5, 1e-6));
 }

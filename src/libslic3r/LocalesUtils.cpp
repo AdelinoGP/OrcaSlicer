@@ -84,6 +84,19 @@ std::string float_to_string_decimal_point(double value, int precision/* = -1*/)
 #endif
 }
 
+double strtod_decimal_point(const char *str, char **endptr)
+{
+    const char *begin = str;
+    while (*begin == ' ' || (*begin >= '\t' && *begin <= '\r'))
+        ++begin;
+    if (*begin == '+' && begin[1] != '-')
+        ++begin;
+    size_t parsed = 0;
+    const double out = string_to_double_decimal_point(begin, &parsed);
+    *endptr = const_cast<char*>(parsed == 0 ? str : begin + parsed);
+    return out;
+}
+
 
 } // namespace Slic3r
 
