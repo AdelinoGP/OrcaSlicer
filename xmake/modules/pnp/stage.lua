@@ -13,8 +13,23 @@
 -- cargo build; --pnp_bundle_cli=n is the escape valve (also the way to build
 -- deliberately against an older backend).
 
+import("core.project.config")
+
 local SUBMODULE = "pinch_n_print_cli"
 local STAMP = ".pnp-stamp"
+
+-- Effective SCAD staging flag: enabled when both `pnp_scad` and `slic3r_cad`
+-- are enabled in the current xmake configuration (UpstreamSyncMap ticket 27).
+function scad_enabled()
+    config.load()
+    return config.get("pnp_scad") ~= false and config.get("slic3r_cad") ~= false
+end
+
+-- Canonical stamp string encoding both the submodule commit and the SCAD
+-- feature toggle, so flipping `--pnp_scad` triggers an automatic restage.
+function format_stamp(head, scad)
+    return head .. " scad=" .. (scad and "1" or "0")
+end
 
 -- HEAD of the submodule working tree, or nil outside a git checkout.
 function submodule_head()
@@ -37,8 +52,8 @@ function stamp_file(dist_dir)
     return path.join(dist_dir, STAMP)
 end
 
--- The commit a dist was staged from, or nil when it carries no stamp. An
--- unstamped dist passes silently (ticket 16): it predates this guard or was
+-- The stamp recorded when a dist was staged, or nil when it carries no stamp.
+-- An unstamped dist passes silently (ticket 16): it predates this guard or was
 -- staged by bare `cargo xtask dist`, and its freshness is simply unknown.
 function read_stamp(dist_dir)
     local file = stamp_file(dist_dir)
@@ -49,10 +64,15 @@ function read_stamp(dist_dir)
     return content and content:trim() or nil
 end
 
--- Run `cargo xtask dist` and stamp the result with the commit it was built
--- from. Shared by the `pnp` task and the bundle step's self-heal.
-function stage(edition, debug, dist_root)
-    local flags = " --edition " .. edition .. (debug and " --debug" or "")
+-- Run `cargo xtask dist` and stamp the result with the commit + feature flags
+-- it was built from. Shared by the `pnp` task and the bundle step's self-heal.
+function stage(edition, debug, dist_root, scad)
+    if scad == nil then
+        scad = scad_enabled()
+    end
+    local flags = " --edition " .. edition
+        .. (debug and " --debug" or "")
+        .. (scad and " --scad" or "")
     os.cd(SUBMODULE)
     os.exec("cargo xtask dist" .. flags)
     os.cd("-")
@@ -60,7 +80,7 @@ function stage(edition, debug, dist_root)
     if head then
         local dist_dir = path.join(dist_root or path.join(SUBMODULE, "target/dist"), edition)
         if os.isdir(dist_dir) then
-            io.writefile(stamp_file(dist_dir), head .. "\n")
+            io.writefile(stamp_file(dist_dir), format_stamp(head, scad) .. "\n")
         end
     end
 end

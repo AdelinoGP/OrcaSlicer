@@ -6,6 +6,7 @@
 #include "I18N.hpp"
 #include "PnpConfigTranslator.hpp"
 #include "PnpConfigWarningsLog.hpp"
+#include "PnpScadRunner.hpp"
 
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Semver.hpp"
@@ -49,6 +50,7 @@ PnpBackend& PnpBackend::get()
 bool PnpBackend::probe()
 {
     m_available      = false;
+    m_scad_available = false;
     m_schema_version.clear();
     m_failure_reason.clear();
     m_schema_json.clear();
@@ -58,7 +60,8 @@ bool PnpBackend::probe()
 
     if (m_available)
         BOOST_LOG_TRIVIAL(info) << "PnpBackend: probe OK, cli=" << m_cli_path.string()
-                                << ", schema_version=" << m_schema_version;
+                                << ", schema_version=" << m_schema_version
+                                << ", scad=" << (m_scad_available ? "true" : "false");
     else
         BOOST_LOG_TRIVIAL(error) << "PnpBackend: probe failed: " << m_failure_reason;
 
@@ -138,13 +141,16 @@ bool PnpBackend::run_probe()
         return false;
     }
 
-    // Parse the top-level schema_version out of the config-schema JSON.
+    // Parse the top-level schema_version and optional capabilities.scad out of
+    // the config-schema JSON.
     try {
         nlohmann::json j = nlohmann::json::parse(output);
         m_schema_version = j.at("schema_version").get<std::string>();
+        m_scad_available = PnpScadRunner::parse_scad_capability_from_schema_json(output);
         // Retain the full document for the translator's schema guard.
         m_schema_json = std::move(output);
     } catch (const std::exception &) {
+        m_scad_available = false;
         m_failure_reason = Slic3r::format(_u8L("Could not parse the config schema reported by %1%."), m_cli_path.string());
         return false;
     }

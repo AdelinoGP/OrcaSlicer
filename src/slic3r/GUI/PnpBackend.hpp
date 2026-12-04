@@ -55,6 +55,10 @@ public:
     // SUPPORTED_CONFIG_SCHEMA_MAJOR. Consulted before any slice is started.
     bool available() const { return m_available; }
 
+    // True when the probed pnp_cli advertises `capabilities.scad == true` in its
+    // `module config-schema` response (wire 1.4.0+; defaults to false when absent).
+    bool scad_available() const { return m_scad_available; }
+
     // Full path to the resolved pnp_cli executable (may point at a non-existing file
     // when discovery failed; see failure_reason()).
     const boost::filesystem::path& cli_path() const { return m_cli_path; }
@@ -91,6 +95,7 @@ private:
     bool run_probe();
 
     bool                    m_available { false };
+    bool                    m_scad_available { false };
     boost::filesystem::path m_cli_path;
     boost::filesystem::path m_module_dir;
     std::string             m_schema_version;

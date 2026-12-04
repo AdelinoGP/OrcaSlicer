@@ -112,6 +112,11 @@ option("pnp_bundle_cli")
     set_description("Stage and install the pnp_cli backend beside the OrcaSlicer executable")
 option_end()
 
+option("pnp_scad")
+    set_default(true)
+    set_description("Build and bundle pnp_cli with OpenSCAD support when slic3r_cad is enabled")
+option_end()
+
 option("pnp_dist_dir")
     set_default("pinch_n_print_cli/target/dist")
     set_description("Dist root produced by 'cargo xtask dist' (bundles <dir>/<pnp_dist_edition>, or <dir> itself if it directly holds pnp_cli)")
@@ -887,19 +892,21 @@ target("OrcaSlicer")
             -- guard, or staged by bare 'cargo xtask dist') passes silently:
             -- its freshness is unknown, not wrong. Building deliberately
             -- against an older backend means --pnp_bundle_cli=n.
+            local scad = has_config("pnp_scad") and has_config("slic3r_cad")
             local head = stage.submodule_head()
+            local expected_stamp = head and stage.format_stamp(head, scad) or nil
             local stamp = dist_dir and stage.read_stamp(dist_dir) or nil
             local restage_reason = nil
             if dist_dir == nil then
                 restage_reason = string.format("no pnp_cli in '%s' or '%s'",
                     pnp_bundle.dist_root, under_edition)
-            elseif stamp ~= nil and head ~= nil and stamp ~= head then
-                restage_reason = string.format("staged dist was built from %s, pinch_n_print_cli is at %s", stamp:sub(1, 12), head:sub(1, 12))
+            elseif stamp ~= nil and expected_stamp ~= nil and stamp ~= expected_stamp then
+                restage_reason = string.format("staged dist stamp '%s' does not match '%s'", stamp, expected_stamp)
             end
             if restage_reason ~= nil then
-                print(string.format("pnp bundling: %s -- restaging (cargo xtask dist, edition %s)",
-                    restage_reason, edition))
-                stage.stage(edition, false, get_config("pnp_dist_dir"))
+                print(string.format("pnp bundling: %s -- restaging (cargo xtask dist, edition %s, scad=%s)",
+                    restage_reason, edition, tostring(scad)))
+                stage.stage(edition, false, get_config("pnp_dist_dir"), scad)
                 dist_dir = resolve_dist()
                 if dist_dir == nil then
                     os.raise("pnp bundling: restage produced no pnp_cli in '%s' or '%s' -- run 'xmake pnp' by hand, or configure --pnp_dist_dir=<dir> --pnp_dist_edition=<name>",
@@ -1008,18 +1015,25 @@ end
 task("pnp")
     on_run(function ()
         import("core.base.option")
+        import("core.project.config")
         import("pnp.stage")
+        config.load()
         -- Keep the dist stage and the bundle step on the same edition: the
         -- after_build rule resolves <pnp_dist_dir>/<pnp_dist_edition>.
         local edition = get_config("pnp_dist_edition") or "developer"
-        -- stage() also writes the .pnp-stamp the bundle step reads (ticket 16).
-        stage.stage(edition, option.get("debug"), get_config("pnp_dist_dir"))
+        local scad = stage.scad_enabled()
+        if option.get("no-scad") then
+            scad = false
+        end
+        -- stage() also writes the .pnp-stamp the bundle step reads (ticket 16 / 27).
+        stage.stage(edition, option.get("debug"), get_config("pnp_dist_dir"), scad)
     end)
     set_menu {
         usage = "xmake pnp [options]",
         description = "Build the PNP backend (cargo xtask dist)",
         options = {
-            {'d', "debug", "k", nil, "Build the backend in debug mode"}
+            {'d', "debug", "k", nil, "Build the backend in debug mode"},
+            {nil, "no-scad", "k", nil, "Skip the pnp-cli/scad feature for this staging run"}
         }
     }
 task_end()
@@ -1376,10 +1390,13 @@ target("pnp_runtime_tests")
               "tests/pnp/test_pnp_model_sidecar.cpp",
               "tests/pnp/test_pnp_backup_path.cpp",
               "tests/pnp/test_pnp_plugins.cpp",
+              "tests/pnp/test_pnp_scad_runner.cpp",
+              "tests/pnp/pnp_test_nanosvg_impl.cpp",
               "src/slic3r/GUI/PnpProgress.cpp",
               "src/slic3r/GUI/PnpConfigWarningsLog.cpp",
               "src/slic3r/GUI/PnpModelSidecar.cpp",
               "src/slic3r/GUI/PnpPluginManager.cpp",
+              "src/slic3r/GUI/PnpScadRunner.cpp",
               -- the sidecar merge guards the merged config through the pure
               -- translator (schema guard); no GUI code is pulled in by it
               "src/slic3r/GUI/PnpConfigTranslator.cpp",

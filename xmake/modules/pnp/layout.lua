@@ -161,11 +161,24 @@ end
 -- Ticket 19 links libslvs into libslic3r, so the licence must travel with every
 -- shipped tree from that point on. It sits in licenses/ beside LICENSE.txt:
 -- the app's own notice is AGPL-3.0 and must not be modified to carry it.
-local function _copy_slvs_license(dest)
+-- Ticket 27 adds third-party notices for OpenRSCAD, Manifold, and Liberation
+-- Fonts (SIL OFL 1.1) whenever pnp_bundle_cli + pnp_scad + slic3r_cad are on.
+local function _copy_third_party_licenses(dest)
     local dir = path.join(dest, "licenses")
     os.mkdir(dir)
     os.vcp(path.join(os.projectdir(), "deps_src", "SLVS", "LICENSE"),
            path.join(dir, "SLVS.txt"))
+    if has_config("pnp_bundle_cli") and has_config("pnp_scad") and has_config("slic3r_cad") then
+        local openrscad = path.join(os.projectdir(), "pinch_n_print_cli", "vendor", "openrscad")
+        os.vcp(path.join(openrscad, "LICENSE-APACHE"),
+               path.join(dir, "OpenRSCAD-LICENSE-APACHE.txt"))
+        os.vcp(path.join(openrscad, "LICENSE-MIT"),
+               path.join(dir, "OpenRSCAD-LICENSE-MIT.txt"))
+        os.vcp(path.join(openrscad, "crates", "openrscad-eval", "fonts", "LICENSE"),
+               path.join(dir, "LiberationFonts-OFL.txt"))
+        os.vcp(path.join(os.projectdir(), "installer", "licenses", "Manifold-LICENSE.txt"),
+               path.join(dir, "Manifold-LICENSE.txt"))
+    end
 end
 
 local function _stage_windows(bin_dir, dest)
@@ -178,7 +191,7 @@ local function _stage_windows(bin_dir, dest)
     _copy_backend(bin_dir, dest)
     os.vcp(path.join(os.projectdir(), "resources"), path.join(dest, "resources"))
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"), path.join(dest, "LICENSE.txt"))
-    _copy_slvs_license(dest)
+    _copy_third_party_licenses(dest)
     _copy_msvc_runtime(dest)
 end
 
@@ -212,7 +225,7 @@ local function _stage_macos(bin_dir, dest)
         os.vcp(item, path.join(res_dir, path.filename(item)))
     end
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"), path.join(res_dir, "LICENSE.txt"))
-    _copy_slvs_license(res_dir)
+    _copy_third_party_licenses(res_dir)
 
     _configure_file(
         path.join(os.projectdir(), "src", "dev-utils", "platform", "osx", "Info.plist.in"),
@@ -239,7 +252,7 @@ local function _stage_linux_portable(bin_dir, dest)
     _copy_backend(bin_dir, dest)
     os.vcp(path.join(os.projectdir(), "resources"), path.join(dest, "resources"))
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"), path.join(dest, "LICENSE.txt"))
-    _copy_slvs_license(dest)
+    _copy_third_party_licenses(dest)
     -- CMakeLists.txt:954 stages the desktop entry under resources/applications
     -- in the non-FHS branch
     os.vcp(path.join(os.projectdir(), "src", "dev-utils", "platform", "unix",
@@ -290,7 +303,7 @@ local function _stage_linux_fhs(bin_dir, dest)
 
     os.vcp(path.join(os.projectdir(), "LICENSE.txt"),
            path.join(share, "OrcaSlicer", "LICENSE.txt"))
-    _copy_slvs_license(res_dest)
+    _copy_third_party_licenses(res_dest)
 end
 
 -- assemble the staged tree from scratch and return its path
