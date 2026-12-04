@@ -57,12 +57,10 @@ set_version(orca_version)
 -- NOTE: not c99 — xmake compiles .c files as C++ (-TP) on MSVC for c99
 -- (no /std:c99 exists), which breaks K&R sources like mcut's shewchuk.c.
 set_languages("c11", "c++17")
--- Windows builds the launcher (which pulls OrcaSlicer.dll via add_deps)
-if is_plat("windows") then
-    set_default("OrcaSlicer_app_gui")
-else
-    set_default("libslic3r", "libslic3r_gui", "OrcaSlicer")
-end
+-- NOTE: no root-scope set_default() here. It is a per-target boolean; at root
+-- scope any value is inherited by every target, and anything but `true` makes
+-- bare `xmake` build nothing. Targets are default unless they opt out
+-- (tests, Catch2WithMain, slvs).
 
 add_rules("mode.debug", "mode.release", "mode.releasedbg")
 
@@ -859,10 +857,10 @@ target("OrcaSlicer")
     end
     -- The GUI resolves resources/ relative to the executable, so the build
     -- tree must reproduce it (CMake makes a junction/symlink;
-    -- src/CMakeLists.txt:180-260). A directory symlink needs no elevation
-    -- when Developer Mode is on; fall back to a copy. Shares the single
-    -- after_build closure with backend staging above (xmake keeps only the
-    -- last after_build registered on a target).
+    -- src/CMakeLists.txt:180-260). pnp.resources links it, or mirrors a copy
+    -- when it cannot. Shares the single after_build closure with backend
+    -- staging above (xmake keeps only the last after_build registered on a
+    -- target).
     after_build(function (target)
         if pnp_bundle then
             import("pnp.stage")
@@ -929,16 +927,9 @@ target("OrcaSlicer")
             os.cp(path.join(dist_dir, "modules"), path.join(bin_dir, "modules"))
             print(string.format("pnp bundling: staged backend from %s", dist_dir))
         end
-        local bin_dir = path.directory(target:targetfile())
-        local dest = path.join(bin_dir, "resources")
-        if os.exists(dest) then
-            return
-        end
-        local src = path.join(os.projectdir(), "resources")
-        local ok = try {function () os.ln(src, dest); return true end}
-        if not ok then
-            os.cp(src, dest)
-        end
+        import("pnp.resources")
+        resources.stage(path.join(os.projectdir(), "resources"),
+            path.join(path.directory(target:targetfile()), "resources"))
     end)
 target_end()
 
@@ -1255,6 +1246,7 @@ xpack_end()
 -- substituting the two real values (CatchConfigOptions.cmake:83-84).
 target("Catch2WithMain")
     set_kind("static")
+    set_default(false)
     add_files("tests/catch2/src/catch2/**.cpp")
     add_includedirs("tests/catch2/src", "$(builddir)/catch2/generated-includes", {public = true})
     on_load(function (target)

@@ -40,6 +40,13 @@ xmake test libslic3r_tests   # one suite
 Useful options: `--fhs=y` (Linux FHS layout instead of portable), `--prefix=`,
 `--slic3r_gui=n`, `--pnp_bundle_cli=n`.
 
+**The build tree's `resources/` is normally a link to the source `resources/`** (a junction
+on Windows; `xmake/modules/pnp/resources.lua`). xmake's `os.rmdir`/`os.tryrm` follow it and
+delete the source files, even when removing a parent directory. Remove the link itself with
+`cmd /c rmdir <builddir>\<plat>\<arch>\<mode>\resources` before deleting a build tree with
+anything that might follow links. If linking fails, the directory is a copy mirrored on every
+build.
+
 ## Packaging
 
 ```bash
