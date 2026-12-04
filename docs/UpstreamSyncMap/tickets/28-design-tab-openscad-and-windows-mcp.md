@@ -1,8 +1,8 @@
 ---
 title: OpenSCAD in the Design tab, Prepare import, and Windows McpControl
-status: open
+status: closed
 type: implementation
-assignee: ""
+assignee: "antigravity"
 blocked-by: [20, 27]
 ---
 
@@ -117,3 +117,90 @@ This is fork-native work and rides in **PR G**.
   5. Drive `McpControl` on Windows over `%LOCALAPPDATA%\OrcaSlicer\mcp\orca-cad-mcp.sock`
      (`ORCA_CAD_MCP=1`) to run `scad_inspect` → `scad_create` → `scad_update` and confirm the
      Design viewport updates live.
+
+## Answer (2026-12-04)
+
+Implemented in **`c59d5f8583`** on `pnp/main`, completing PR G alongside [PnP CLI OpenSCAD prerequisites, bundling, and PnpScadRunner](27-pnp-scad-cli-prerequisites.md).
+
+### Changes
+
+1. **`CadFeature` SCAD persistence (`src/libslic3r/CAD/CadDocument.hpp`):**
+   - Added `scad_source`, `scad_params`, `scad_extrude_height`, `scad_source_path`,
+     `scad_mesh_tolerance`, `scad_mesh_merge_angle`, and `is_scad()` on `CadFeature` (stored on
+     `CadFeatureType::Import` with `imported_solid` kept as the cached evaluated B-rep fallback).
+   - Appended all six fields at the end of `CadFeature::save` / `load` under the existing v5/v6
+     length-framed layout (**`ORCA_CAD_RECIPE_VERSION` remains `6`**). Materializes
+     `imported_solid = brep_from_string(brep)` immediately after reading `brep` so older recipes
+     that EOF on trailing appended fields still restore `imported_solid`.
+   - `CadDocument::recompute()` and `deserialize_recipe()` remain 100% pure: zero `pnp_cli`
+     execution and zero disk reads of `scad_source_path` on `.3mf` load.
+2. **Design-tab OpenSCAD workflow (`src/slic3r/GUI/CAD/DesignScadDialog.{hpp,cpp}`, `DesignPanel.{hpp,cpp}`, `resources/images/design_scad.svg`):**
+   - Added **OpenSCAD…** (`Shift+O`, `design_scad.svg`) to the Design toolbar, gated by
+     `PnpBackend::get().scad_available()` with a warning notification when unavailable.
+   - Added unified modeless `DesignScadDialog` (reusing `ScadCustomizerPanel`) for creating and
+     editing `f.is_scad()` features: **Parameters** tab (grouped Customizer controls: sliders,
+     spin controls, checkboxes, dropdowns, text/vector inputs, tooltips, 2D Extrude Height,
+     mesh-to-B-rep tolerance & merge angle, raw `NAME=EXPR` overrides) and **Script** tab
+     (monospace editor, Import `.scad`, manual Reload from disk, Export `.scad`, and Diagnostics
+     pane mapping UTF-8 byte spans to `line:col`).
+   - Explicit **Evaluate** / **Cancel Eval** run `PnpScadRunner::evaluate` + `GeometryEngine::mesh_to_brep()`
+     on a worker thread under the 30 s deadline; **Confirm / Cancel** commit transactionally via
+     `doc.checkpoint()` / rollback so downstream features recompute cleanly and errors preserve
+     the prior body. Integrated `m_scad_dlg` with `DesignPanel::mcp_busy()`, feature tree double-click
+     edit dispatch, and `"design_scad"` tree row icons.
+3. **Prepare-tab `.scad` import (`src/slic3r/GUI/PnpScadImportDialog.{hpp,cpp}`, `GUI_App.cpp`, `Plater.cpp`):**
+   - Registered `.scad` in `FT_MODEL` file dialogs and `pattern_drop` drag-and-drop, compiled
+     outside `GUI/CAD/` so Prepare import remains independent of `slic3r_cad`.
+   - Runs `PnpScadRunner::inspect` first: opens compact modal `PnpScadImportDialog` when
+     Customizer parameters are declared or initial 3D evaluation returns `SCAD_NEEDS_EXTRUSION`
+     (with dark-mode-aware amber highlighting on the Extrude Height field); otherwise evaluates
+     directly onto the build plate with a cancelable progress dialog.
+4. **Windows `AF_UNIX` `McpControl` & SCAD JSON-RPC tools (`src/slic3r/GUI/CAD/McpControl.{hpp,cpp}`):**
+   - Lifted the JSON-RPC dispatch layer out of `#ifndef _WIN32` and implemented Winsock `AF_UNIX`
+     transport (`winsock2.h` + `afunix.h`) defaulting to
+     `%LOCALAPPDATA%\OrcaSlicer\mcp\orca-cad-mcp.sock` when `ORCA_CAD_MCP=1`.
+   - Creates the default directory with an explicit protected owner-only DACL (verified via
+     `icacls`: current user SID only, zero inherited ACEs), verifies custom directories are
+     owner-restricted, refuses to overwrite non-socket paths (`IO_REPARSE_TAG_AF_UNIX` check),
+     and removes the socket file at process exit.
+   - Added `scad_inspect`, `scad_create`, `scad_update`, and `scad_get` to `describe_tools` (40
+     tools total) and `is_scad` on SCAD features in `describe_scene`. Subprocess inspection,
+     evaluation, and `mesh_to_brep()` execute on the MCP worker thread under the 30 s deadline,
+     marshaling only busy-checks (`-32002`), document read/write, `recompute()`, and
+     `mcp_after_change()` onto the wx main thread.
+
+### Verification
+
+- **Build & unit tests:**
+  - `xmake build -j2 OrcaSlicer_app_gui` — passed.
+  - `xmake test` — **7/7 suites passed** (`fff_print_tests`, `libnest2d_tests`,
+    `pnp_config_translator_tests`, `pnp_runtime_tests`, `slic3rutils_tests`, `filament_group_tests`,
+    `libslic3r_tests` including new `[CadDocument][scad][recipe]` case: **57 assertions** covering
+    v6 round-trip with downstream `Hole`, simulated older-reader tail skip keeping `Import` +
+    `imported_solid`, and zero execution / zero disk read on load).
+- **Windows `AF_UNIX` `McpControl` live verification (`ORCA_CAD_MCP=1`):**
+  - Confirmed `icacls "%LOCALAPPDATA%\OrcaSlicer\mcp"` grants strictly owner-only full control
+    with inheritance disabled (`ADELINODESKTOP\agpen:(OI)(CI)(F)`).
+  - Exercised all 10 live RPC checks via Winsock `AF_UNIX` client: `describe_tools` (40 tools
+    including all 4 SCAD tools), `scad_inspect` (`parametric_box.scad` 6 params; `syntax_error.scad`
+    line 2:18), `scad_create` refusals (`external_include.scad` `SCAD_EVALUATION`/`external_resource_denied`,
+    2D `flat_badge_2d.scad` `SCAD_NEEDS_EXTRUSION`), `scad_create` (`McpBox`, 11 faces, `8388.10 mm³`),
+    `scad_get`, `scad_update` (`8388.10 -> 23750.00 mm³`), invalid `scad_update` rollback,
+    `describe_scene` (`is_scad: true`), busy refusal (`-32002`) while `DesignScadDialog` is open,
+    and clean socket removal on exit.
+- **GUI walkthrough screenshots (`docs/UpstreamSyncMap/assets/28/`):**
+  1. Design tab `parametric_box.scad` Customizer → tweak `wall_thickness=4` → Evaluate → `Hole` → Commit to Plate:
+     [01a-design-scad-customizer.png](../assets/28/01a-design-scad-customizer.png),
+     [01b-design-scad-with-feature.png](../assets/28/01b-design-scad-with-feature.png),
+     [01c-committed-to-plate.png](../assets/28/01c-committed-to-plate.png).
+  2. Save `.3mf` (`Metadata/orca_cad.bin`) → reopen cached without running `pnp_cli` → double-click feature, tweak `box_size=[48, 34, 22]`, re-evaluate with downstream `Hole`:
+     [02-design-scad-reopened-reedit.png](../assets/28/02-design-scad-reopened-reedit.png).
+  3. Diagnostics without corrupting existing body (`syntax_error.scad` line 2:18-2:19, `external_include.scad` `DenyAllResolver` refusal, Cancel rollback verified via `describe_scene` + `scad_get`):
+     [03a-design-scad-syntax-error.png](../assets/28/03a-design-scad-syntax-error.png),
+     [03b-design-scad-external-include-refused.png](../assets/28/03b-design-scad-external-include-refused.png).
+  4. Prepare tab `File → Import` for `parametric_box.scad` (Customizer modal) and `flat_badge_2d.scad` (`SCAD_NEEDS_EXTRUSION` → highlighted 2D Extrude Height `4.0 mm`) arranged on plate:
+     [04a-prepare-scad-import-dialog.png](../assets/28/04a-prepare-scad-import-dialog.png),
+     [04b-prepare-scad-2d-extrude-dialog.png](../assets/28/04b-prepare-scad-2d-extrude-dialog.png),
+     [04c-prepare-plate-both-scad-objects.png](../assets/28/04c-prepare-plate-both-scad-objects.png).
+  5. Live Design viewport update driven over Windows `AF_UNIX` `McpControl`:
+     [05-mcp-live-viewport.png](../assets/28/05-mcp-live-viewport.png).

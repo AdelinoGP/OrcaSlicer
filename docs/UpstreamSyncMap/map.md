@@ -171,8 +171,9 @@ The docs are honest about behaviour changes, not just fixes:
   instead of hanging. The print dialog no longer blocks when a printer (Bambu included) reports no
   nozzle type or size, and "Storage needs to be inserted" now reads "Insert storage or free up
   space". A filament type with no matching preset is no longer synced as some other material.
-- Once [tickets 27](tickets/27-pnp-scad-cli-prerequisites.md)–[28](tickets/28-design-tab-openscad-and-windows-mcp.md)
-  land, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
+- With [PnP CLI OpenSCAD prerequisites, bundling, and PnpScadRunner](tickets/27-pnp-scad-cli-prerequisites.md)
+  and [OpenSCAD in the Design tab, Prepare import, and Windows McpControl](tickets/28-design-tab-openscad-and-windows-mcp.md)
+  landed, `.scad` scripts can be authored/customized as parametric Design-tab features (with cached
   B-rep fallbacks so older builds still open the `.3mf`, and zero auto-execution on load),
   imported directly onto the Prepare plate, and driven over Windows `AF_UNIX` `McpControl`
   (`%LOCALAPPDATA%\OrcaSlicer\mcp\orca-cad-mcp.sock`). Self-contained single-script SCAD only in
@@ -515,6 +516,22 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   Dropped wasmtime's unused `profiling` (`ittapi-sys`) feature to avoid MSVC `LNK2005` collisions
   with `manifold-csg-sys` oneTBB. Rust SCAD-on/off + clippy clean; `xmake test` 7/7 green (`108`
   new `[scad]` assertions in `pnp_runtime_tests`); `xmake package` verified. Unblocks ticket 28.
+
+- [OpenSCAD in the Design tab, Prepare import, and Windows McpControl](tickets/28-design-tab-openscad-and-windows-mcp.md):
+  landed as `c59d5f8583` (completing fork-native **PR G**). Appends 6 SCAD fields to
+  `CadFeatureType::Import` under the existing v5/v6 length-framed recipe layout (no version bump,
+  `imported_solid` cached fallback, zero auto-execution or disk read on `.3mf` load; 57 new
+  `[CadDocument][scad][recipe]` Catch2 assertions). Adds the Design tab **OpenSCAD…** toolbar
+  entry (`design_scad.svg`, gated on `PnpBackend::scad_available()`), unified modeless
+  `DesignScadDialog` (Customizer controls + 2D Extrude Height + mesh-to-B-rep settings + raw
+  overrides + Script/Diagnostics tab with line:col spans, async worker eval + transactional
+  commit/rollback), and Prepare-tab `.scad` import (`PnpScadImportDialog` when parameters or
+  `SCAD_NEEDS_EXTRUSION` apply, direct import otherwise). Lifts `McpControl` JSON-RPC out of
+  `#ifndef _WIN32` with Windows Winsock `AF_UNIX` under protected owner-only DACL
+  `%LOCALAPPDATA%\OrcaSlicer\mcp\orca-cad-mcp.sock` and adds worker-thread `scad_inspect`,
+  `scad_create`, `scad_update`, and `scad_get` tools (40 tools total). `xmake build -j2
+  OrcaSlicer_app_gui` and `xmake test` 7/7 green; all five GUI & Windows `AF_UNIX` MCP
+  walkthrough scenarios verified with 10 screenshots in `assets/28/`.
 
 ## Out of scope
 
