@@ -547,14 +547,19 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   Prepare/Preview tab switch). Linux/macOS/Wayland paths and three non-walked UI dialogs are
   recorded as gaps.
 
+- [Project page abort](tickets/30-project-page-auxiliaries-abort.md): a file directly under
+  `Auxiliaries/` made `ProjectPanel::Reload` throw on a worker thread. Fixed with a non-throwing
+  `files_in_subdirectories` helper; 7/7 suites green, and ticket 02's accessory-open click-through
+  gap is closed. The loop is also in upstream head, so it was not a fork-local defect.
+
 ## Out of scope (graduated to fork-local tickets)
 
 The pre-existing fork-local defects below are not upstream picks, so they were kept out of the
 upstream-sync PRs; each now has its own follow-up ticket:
 
-- The Project page abort (`0xc0000409`, ucrtbase) on any project whose archive carries
-  `Auxiliaries/` — reproduced on the portable package built before [ticket 02](tickets/02-security-hand-ports.md#gaps),
-  so pre-existing and not an upstream pick. Tracked in [ticket 30](tickets/30-project-page-auxiliaries-abort.md).
+- The Project page abort (`0xc0000409`, ucrtbase) on a project with a file directly under
+  `Auxiliaries/` — pre-existing and not an upstream pick. Fixed by
+  [ticket 30](tickets/30-project-page-auxiliaries-abort.md).
 - Two build-harness defects found by [ticket 13](tickets/13-devicecore.md#verification): bare
   `xmake -j2` is a no-op on Windows (`set_default("OrcaSlicer_app_gui")` at `xmake.lua:62`
   selects nothing), and `after_build` (`xmake.lua:932-942`) skips refreshing `resources/` once

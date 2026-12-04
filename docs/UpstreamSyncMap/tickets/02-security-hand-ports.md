@@ -136,7 +136,8 @@ GUI walkthrough (screenshots in [assets/02](../assets/02/)):
   `build/package/OrcaSlicer_2.5.0-pnp_windows_x64/`, so it is **pre-existing**, not this port.
   It blocks the accessory-list half of the walkthrough: `desktop_open_project_attachment` is
   compiled and its helpers are unit-tested, but no click-through was possible. Recorded out of
-  scope on the map.
+  scope on the map. **Closed later by [ticket 30](30-project-page-auxiliaries-abort.md#answer)**,
+  which fixed the abort and ran the click-through.
 - **Per-driver GUI stubs were not run.** The shared `get_err_code_from_body` and
   `parse_material_slots` are covered by the new unit tests, but a stub-server upload through each
   physical-printer dialog was not exercised. ESP3D's removed copy was unused.
