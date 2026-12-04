@@ -3,6 +3,9 @@
 #include "slic3r/GUI/CAD/DesignCanvas.hpp"
 #include "slic3r/GUI/CAD/DesignSketchTool.hpp"
 #include "slic3r/GUI/CAD/DesignTextDialog.hpp"           // Text: font, height, live outline
+#include "slic3r/GUI/CAD/DesignScadDialog.hpp"           // OpenSCAD: Customizer, script editor, async eval
+#include "slic3r/GUI/PnpBackend.hpp"                     // PnpBackend::scad_available()
+#include "slic3r/GUI/NotificationManager.hpp"            // Clear notification when custom pnp_cli lacks SCAD
 #include "slic3r/GUI/CAD/DesignRowList.hpp"              // Feature tree and Bodies rows with their own actions
 #include "slic3r/GUI/CAD/DesignOffer.hpp"                // generated offer table — see scripts/CAD/tool_atlas.json
 #include "slic3r/GUI/GLToolbar.hpp"
@@ -1627,6 +1630,11 @@ DesignPanel::DesignPanel(wxWindow* parent)
         b_mesh->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { on_import_mesh(); });
         m_keys_feature[SHIFT('M')] = [this] { on_import_mesh(); };
         add_doc(b_mesh);
+        // OpenSCAD — parametric SCAD feature evaluated via pnp_cli into an editable B-rep body.
+        auto* b_scad = doc_btn("design_scad", _L("OpenSCAD… — create a parametric OpenSCAD solid"));
+        b_scad->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { on_open_scad(); });
+        m_keys_feature[SHIFT('O')] = [this] { on_open_scad(); };
+        add_doc(b_scad);
         auto* b_export = doc_btn("design_export", _L("Export STEP…"));
         b_export->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { on_export_step(); });
         add_doc(b_export);
@@ -4878,6 +4886,156 @@ void DesignPanel::text_dialog_done(bool accepted)
     open_insert_card(wxString::FromUTF8(m_doc.features[feat].name));
 }
 
+void DesignPanel::on_open_scad()
+{
+    open_scad_dialog(-1);
+}
+
+void DesignPanel::open_scad_dialog(int feat)
+{
+    if (!PnpBackend::get().available() || !PnpBackend::get().scad_available()) {
+        const std::string msg = _u8L(
+            "OpenSCAD support is unavailable: the configured pnp_cli backend was built without OpenSCAD support.");
+        set_status(StatusKind::Error, wxString::FromUTF8(msg));
+        if (Plater* plater = wxGetApp().plater(); plater && plater->get_notification_manager()) {
+            plater->get_notification_manager()->push_notification(
+                NotificationType::CustomNotification,
+                NotificationManager::NotificationLevel::WarningNotificationLevel,
+                msg);
+        }
+        return;
+    }
+
+    if (m_scad_dlg != nullptr) {
+        m_scad_dlg->Raise();
+        return;
+    }
+    if (m_text_dlg != nullptr || m_active != Tool::None || m_ui_mode != UiMode::Feature || body_move_pending()) {
+        set_status(StatusKind::Info, _L("Finish or cancel what is open first"));
+        return;
+    }
+
+    end_body_move(true);
+    end_sketch_plane_choice();
+
+    m_scad_editing = feat >= 0 && feat < int(m_doc.features.size()) && m_doc.features[feat].is_scad();
+    m_scad_feat    = m_scad_editing ? feat : -1;
+
+    DesignScadDialog::Spec initial;
+    bool has_initial_solid = false;
+    if (m_scad_editing) {
+        const CadFeature& f = m_doc.features[feat];
+        initial.name             = f.name;
+        initial.source           = f.scad_source;
+        initial.params           = f.scad_params;
+        initial.extrude_height   = f.scad_extrude_height;
+        initial.source_path      = f.scad_source_path;
+        initial.mesh_tolerance   = f.scad_mesh_tolerance;
+        initial.mesh_merge_angle = f.scad_mesh_merge_angle;
+        has_initial_solid        = !f.imported_solid.IsNull();
+        m_doc.checkpoint();   // undo boundary: Cancel restores pre-edit SCAD feature & downstream bodies
+    }
+
+    m_scad_dlg = new DesignScadDialog(this, m_scad_editing ? &initial : nullptr, has_initial_solid);
+    m_scad_dlg->on_evaluated = [this](const DesignScadDialog::EvalOutput& out, std::string& error_out) -> bool {
+        if (m_scad_dlg == nullptr)
+            return false;
+
+        auto fill_scad_fields = [&out](CadFeature& f) {
+            f.imported_solid        = out.shape;
+            f.scad_source           = out.spec.source;
+            f.scad_params           = out.spec.params;
+            f.scad_extrude_height   = out.spec.extrude_height;
+            f.scad_source_path      = out.spec.source_path;
+            f.scad_mesh_tolerance   = out.spec.mesh_tolerance;
+            f.scad_mesh_merge_angle = out.spec.mesh_merge_angle;
+        };
+
+        const bool have = m_scad_feat >= 0 && m_scad_feat < int(m_doc.features.size());
+        if (!have) {
+            m_doc.checkpoint();   // undo boundary for the new feature (Cancel removes it)
+            m_feature_counter++;
+            CadFeature f;
+            f.type = CadFeatureType::Import;
+            f.mode = BooleanMode::New;
+            f.name = !out.spec.name.empty() ? out.spec.name : feature_name(_L("OpenSCAD"));
+            fill_scad_fields(f);
+            m_doc.features.push_back(f);
+            if (!recompute_guarded(_L("Rebuilding model…"))) {
+                error_out = m_doc.error;
+                m_doc.undo();
+                m_feature_counter--;
+                refresh_tree();
+                return false;
+            }
+            m_scad_feat = int(m_doc.features.size()) - 1;
+        } else {
+            CadFeature edited = m_doc.features[m_scad_feat];
+            fill_scad_fields(edited);
+            const std::vector<CadFeature> pre_eval = m_doc.features;
+            m_doc.features[m_scad_feat] = edited;
+            if (!recompute_guarded(_L("Rebuilding model…"))) {
+                error_out = m_doc.error;
+                m_doc.features = pre_eval;
+                recompute_guarded(_L("Restoring previous model…"));
+                refresh_tree();
+                return false;
+            }
+        }
+
+        set_ui_mode(UiMode::Feature);
+        after_tree_edit(true);
+        set_tree_selection(m_scad_feat);
+        if (out.mesh_stats.is_solid) {
+            set_status(StatusKind::Info, wxString::Format(
+                _L("OpenSCAD solid — triangles: %d → faces: %d, volume %.2f mm³"),
+                out.mesh_stats.kept_tris, out.mesh_stats.faces_final, out.mesh_stats.volume));
+        } else {
+            set_status(StatusKind::Warning, wxString::Format(
+                _L("OpenSCAD imported as an open shell (not watertight). Boundary edges: %d, non-manifold edges: %d"),
+                out.mesh_stats.boundary_edges, out.mesh_stats.nonmanifold_edges));
+        }
+        return true;
+    };
+    m_scad_dlg->on_accept = [this] { scad_dialog_done(true); };
+    m_scad_dlg->on_cancel = [this] { scad_dialog_done(false); };
+    m_scad_dlg->Show();
+    set_status(StatusKind::Info, m_scad_editing
+        ? _L("Edit OpenSCAD parameters or script — Evaluate updates the solid, Confirm keeps changes, Cancel reverts")
+        : _L("Configure or import an OpenSCAD script — click Evaluate to build the solid, then Confirm"));
+}
+
+void DesignPanel::scad_dialog_done(bool accepted)
+{
+    DesignScadDialog* dlg = m_scad_dlg;
+    m_scad_dlg = nullptr;
+    if (dlg != nullptr)
+        dlg->Destroy();
+
+    const int  feat    = m_scad_feat;
+    const bool editing = m_scad_editing;
+    m_scad_feat    = -1;
+    m_scad_editing = false;
+    const bool have = feat >= 0 && feat < int(m_doc.features.size());
+
+    if (!accepted) {
+        if (have || editing) {
+            m_doc.undo();
+            if (!editing && have)
+                m_feature_counter--;
+        }
+        after_tree_edit(true);
+        set_status(StatusKind::Info, editing ? _L("OpenSCAD feature unchanged") : _L("OpenSCAD canceled"));
+        return;
+    }
+
+    if (!have)
+        return;
+    after_tree_edit(true);
+    set_tree_selection(feat);
+    set_status_ok();
+}
+
 void DesignPanel::on_import_svg()
 {
     wxFileDialog dlg(this, _L("Import SVG"), wxEmptyString, wxEmptyString,
@@ -4935,6 +5093,7 @@ bool DesignPanel::mcp_busy(bool sketch_method, std::string& why) const
     // feature added or removed underneath it would be overwritten, or overwrite, on Confirm.
     if (m_active != Tool::None || m_edit_index >= 0) { why = "a feature card is open in the Design tab"; return true; }
     if (m_text_dlg != nullptr) { why = "the Text dialog is open in the Design tab"; return true; }
+    if (m_scad_dlg != nullptr) { why = "the OpenSCAD dialog is open in the Design tab"; return true; }
     if (m_ui_mode == UiMode::Constrain) { why = "the Design tab is constraining a sketch"; return true; }
     // Sketch methods drive the live sketch session, which is the point of them; everything else
     // changes the feature list, which a live sketch session is about to commit into.
@@ -7500,6 +7659,11 @@ void DesignPanel::reset_canvas_volumes()
 
 void DesignPanel::shutdown()
 {
+    if (m_scad_dlg != nullptr) {
+        DesignScadDialog* dlg = m_scad_dlg;
+        m_scad_dlg = nullptr;
+        dlg->Destroy();
+    }
     wxAuiPaneInfo& sidebar = m_aui.GetPane(m_form);
     if (!sidebar.IsOk())   // shut down already, floating: a layout saved now would lack the sidebar
         return;
@@ -7635,7 +7799,7 @@ void DesignPanel::refresh_tree()
     for (size_t fi = 0; fi < m_doc.features.size(); ++fi) {
         const CadFeature& f = m_doc.features[fi];
         DesignRowList::Row row;
-        row.icon  = tree_icon_for(f.type);
+        row.icon  = f.is_scad() ? "design_scad" : tree_icon_for(f.type);
         row.label = wxString::FromUTF8(f.name);
         // Three states, in this order of precedence:
         //   disabled  -> dim. A SUPPRESSED mate is the user's answer to a conflict, so it must
@@ -7982,7 +8146,7 @@ void DesignPanel::on_move_body()
     if (m_viewport == nullptr) return;
     // Whatever is open owns the canvas and the ✓/✗, so a Move armed under it could not be left.
     // The Bodies list stays clickable meanwhile, hence the check here.
-    if (m_active != Tool::None || m_ui_mode != UiMode::Feature || m_text_dlg != nullptr) {
+    if (m_active != Tool::None || m_ui_mode != UiMode::Feature || m_text_dlg != nullptr || m_scad_dlg != nullptr) {
         set_status(StatusKind::Info, _L("Finish or cancel what is open first"));
         return;
     }
@@ -8178,7 +8342,7 @@ void DesignPanel::drop_solid_pick()
 // discarding its candidate, rather than linger out of step with the tree.
 bool DesignPanel::begin_renumber()
 {
-    if (m_ui_mode != UiMode::Feature || m_text_dlg != nullptr || m_active == Tool::Insert
+    if (m_ui_mode != UiMode::Feature || m_text_dlg != nullptr || m_scad_dlg != nullptr || m_active == Tool::Insert
         || body_move_pending()) {
         set_status(StatusKind::Info, _L("Finish or cancel what is open first"));
         return false;
@@ -8244,6 +8408,8 @@ void DesignPanel::on_new_design()
 // the previous project's feature tree into the new one.
 void DesignPanel::clear_document()
 {
+    if (m_scad_dlg != nullptr)
+        scad_dialog_done(false);
     tool_cancel();                 // leave any active tool / sketch / constrain cleanly
     end_body_move(true);           // ...and a Move, which tool_cancel leaves while a value is pending
     m_doc.clear();                 // features + bodies + meshes + history
@@ -10258,6 +10424,10 @@ void DesignPanel::on_edit_feature()
         open_tool(Tool::Cut);
         break;
     case CadFeatureType::Import:
+        if (f.is_scad()) {
+            open_scad_dialog(sel);
+            break;
+        }
         // An imported solid has no parameters to re-edit: its geometry is rigid data read
         // from the file, not something rebuilt from numbers. Repositioning it is Transform's
         // job, and that feature already exists — so point there rather than invent a dialog
@@ -11377,7 +11547,7 @@ void DesignPanel::refresh_pinned()
 void DesignPanel::start_sketch()
 {
     if (m_ui_mode != UiMode::Feature) return;   // already sketching or constraining
-    if (m_active != Tool::None || m_text_dlg != nullptr || body_move_pending()) {
+    if (m_active != Tool::None || m_text_dlg != nullptr || m_scad_dlg != nullptr || body_move_pending()) {
         set_status(StatusKind::Info, _L("Finish or cancel what is open first"));
         return;
     }
@@ -11436,7 +11606,7 @@ void DesignPanel::end_sketch_plane_choice()
 bool DesignPanel::sketch_plane_pick_live() const
 {
     return m_choosing_sketch_plane && m_ui_mode == UiMode::Feature && m_active == Tool::None
-        && m_text_dlg == nullptr && !body_move_pending();
+        && m_text_dlg == nullptr && m_scad_dlg == nullptr && !body_move_pending();
 }
 
 TriangleMesh DesignPanel::ghost_from_bodies(const std::vector<TriangleMesh>& per_body) const

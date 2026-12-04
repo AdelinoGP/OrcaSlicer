@@ -88,6 +88,7 @@
 #include "Selection.hpp"
 #include "GLToolbar.hpp"
 #include "GUI_Preview.hpp"
+#include "PnpScadImportDialog.hpp"
 #include "3DBed.hpp"
 #include "PartPlate.hpp"
 #include "IMEXFilamentPickerPopover.hpp"
@@ -6907,6 +6908,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             cancel = !progress(total > 0 ? current * 100 / total : 0);
                             is_user_cancel = is_user_cancel || cancel;
                         });
+                } else if (boost::algorithm::iends_with(file_path.string(), ".scad")) {
+                    std::string scad_err;
+                    if (!load_scad_file_for_plater(find_toplevel_parent(q), file_path, read_strategy, silence, &dlg, is_user_cancel, target.model, scad_err)) {
+                        if (is_user_cancel || dlg.WasCancelled())
+                            return false;
+                        throw std::runtime_error(scad_err);
+                    }
                 } else {
                     target.model = Model::read_from_file(file_path.string(), nullptr, nullptr, read_strategy,
                         &target.plates, &target.presets, &target.is_inches, &target.version, nullptr,
@@ -7658,7 +7666,14 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             is_user_cancel = true;
                             return -1;
                         }, linear, angle, split_compound);
-                }else {
+                } else if (boost::algorithm::iends_with(path.string(), ".scad")) {
+                    std::string scad_err;
+                    if (!load_scad_file_for_plater(find_toplevel_parent(q), path, strategy, silence, &dlg, is_user_cancel, model, scad_err)) {
+                        if (is_user_cancel || dlg.WasCancelled())
+                            return empty_result;
+                        throw std::runtime_error(scad_err);
+                    }
+                } else {
                     model = Slic3r::Model:: read_from_file(
                     path.string(), nullptr, nullptr, strategy, &plate_data, &project_presets, &is_xxx, &file_version, nullptr,
                     [this, &dlg, real_filename, &progress_percent, &file_percent, INPUT_FILES_RATIO, total_files, i, &designer_model_id, &designer_country_code](int current, int total, bool &cancel, std::string &mode_id, std::string &code)
@@ -14762,7 +14777,7 @@ static LoadType choose_3mf_load_type(Plater& plater, const fs::path& file)
 //BBS: remove GCodeViewer as seperate APP logic
 bool Plater::load_files(const wxArrayString& filenames)
 {
-    const std::regex pattern_drop(".*[.](stp|step|stl|oltp|obj|amf|3mf|svg|zip|drc)", std::regex::icase);
+    const std::regex pattern_drop(".*[.](stp|step|stl|oltp|obj|amf|3mf|svg|zip|drc|scad)", std::regex::icase);
     const std::regex pattern_gcode_drop(".*[.](gcode|g)", std::regex::icase);
 
     std::vector<fs::path> normal_paths;

@@ -7,12 +7,29 @@
 #include <exception>
 #include <cstdint>
 
-#ifndef _WIN32  // POSIX Unix-domain-socket transport only (slice 1)
-
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <afunix.h>
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#include <shlobj.h>
+#ifndef IO_REPARSE_TAG_AF_UNIX
+#define IO_REPARSE_TAG_AF_UNIX 0x80000023UL
+#endif
+#else
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>   // umask/chmod: the socket's file mode IS its access control
 #include <unistd.h>
+#endif
+
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -26,6 +43,7 @@
 #include <utility>
 #include <atomic>
 #include <set>
+#include <sstream>
 
 #include <nlohmann/json.hpp>
 #include <boost/log/trivial.hpp>
@@ -33,6 +51,9 @@
 
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
+#include "slic3r/GUI/PnpBackend.hpp"
+#include "slic3r/GUI/PnpScadRunner.hpp"
+#include "slic3r/GUI/PnpScadImportDialog.hpp"
 #include "slic3r/GUI/CAD/DesignPanel.hpp"
 #include "slic3r/GUI/CAD/DesignCanvas.hpp"
 #include "slic3r/GUI/CAD/DesignSketchTool.hpp"
@@ -43,8 +64,11 @@
 #include "libslic3r/CAD/GeometryEngine.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/Format/OBJ.hpp"
+#include "libslic3r/Utils.hpp"
 #include <boost/algorithm/string/case_conv.hpp>
-#include <boost/filesystem/path.hpp>
+#include <boost/filesystem.hpp>
+#include <boost/nowide/convert.hpp>
+#include <boost/nowide/fstream.hpp>
 #include "libslic3r/BoundingBox.hpp"
 
 #include <gp_Pln.hxx>
@@ -399,6 +423,36 @@ json describe_tools()
                      json{{"name", "body"}, {"type", "integer"}, {"default", 0}},
                      json{{"name", "reference"}, {"type", "object"}},
                  })}},
+            json{{"name", "scad_inspect"}, {"summary", "Inspect an OpenSCAD script (inline source, disk path, or existing SCAD feature index) and return its Customizer parameter schema and diagnostics (read-only)."},
+                 {"params", json::array({
+                     json{{"name", "source"}, {"type", "string"}, {"optional", true}},
+                     json{{"name", "path"}, {"type", "string"}, {"optional", true}},
+                     json{{"name", "feature"}, {"type", "integer"}, {"optional", true}},
+                 })}},
+            json{{"name", "scad_create"}, {"summary", "Evaluate an OpenSCAD script via pnp_cli into an editable parametric B-rep feature in the Design tab."},
+                 {"params", json::array({
+                     json{{"name", "source"}, {"type", "string"}, {"optional", true}},
+                     json{{"name", "path"}, {"type", "string"}, {"optional", true}},
+                     json{{"name", "params"}, {"type", "object"}, {"optional", true}},
+                     json{{"name", "extrude_height"}, {"type", "number"}, {"unit", "mm"}, {"optional", true}},
+                     json{{"name", "name"}, {"type", "string"}, {"optional", true}},
+                     json{{"name", "tolerance"}, {"type", "number"}, {"default", 0.01}},
+                     json{{"name", "merge_angle_deg"}, {"type", "number"}, {"default", 5.0}},
+                 })}},
+            json{{"name", "scad_update"}, {"summary", "Transactionally update an existing OpenSCAD feature's source, parameters, extrude height, or mesh conversion settings and recompute downstream features."},
+                 {"params", json::array({
+                     json{{"name", "feature"}, {"type", "integer"}},
+                     json{{"name", "source"}, {"type", "string"}, {"optional", true}},
+                     json{{"name", "params"}, {"type", "object"}, {"optional", true}},
+                     json{{"name", "replace_params"}, {"type", "boolean"}, {"default", false}},
+                     json{{"name", "extrude_height"}, {"type", "number"}, {"unit", "mm"}, {"optional", true}},
+                     json{{"name", "tolerance"}, {"type", "number"}, {"optional", true}},
+                     json{{"name", "merge_angle_deg"}, {"type", "number"}, {"optional", true}},
+                 })}},
+            json{{"name", "scad_get"}, {"summary", "Read an existing OpenSCAD feature's inline source, parameter overrides, settings, and inspected Customizer schema (read-only)."},
+                 {"params", json::array({
+                     json{{"name", "feature"}, {"type", "integer"}},
+                 })}},
         })},
     };
 }
@@ -410,9 +464,12 @@ json describe_scene(DesignPanel* panel)
     json features = json::array();
     for (size_t i = 0; i < doc.features.size(); ++i) {
         const CadFeature& f = doc.features[i];
-        features.push_back(json{
+        json fj{
             {"index", int(i)}, {"type", feature_type_name(f.type)},
-            {"name", f.name}, {"enabled", f.enabled}});
+            {"name", f.name}, {"enabled", f.enabled}};
+        if (f.is_scad())
+            fj["is_scad"] = true;
+        features.push_back(std::move(fj));
     }
 
     json bodies = json::array();
@@ -2138,32 +2195,29 @@ std::string handle_on_main(const std::string& method, const json& params, const 
     }
 }
 
-// Marshal a request to the main thread and block (with a timeout) for the reply.
-std::string dispatch_request(const std::string& line)
+// Marshal a short callback onto the wx main thread with a 15 s timeout and abandon-guard.
+std::string call_on_main(const json& id, std::function<std::string(DesignPanel*)> fn)
 {
-    json req;
-    try { req = json::parse(line); }
-    catch (const std::exception& ex) { return rpc_error(nullptr, -32700, std::string("parse error: ") + ex.what()); }
-
-    json id           = req.contains("id") ? req["id"] : json(nullptr);
-    std::string method = req.value("method", std::string());
-    json params        = req.contains("params") ? req["params"] : json::object();
-    if (method.empty()) return rpc_error(id, -32600, "missing method");
-
-    auto prom = std::make_shared<std::promise<std::string>>();
-    auto fut  = prom->get_future();
+    auto prom  = std::make_shared<std::promise<std::string>>();
+    auto fut   = prom->get_future();
     // 0 = queued, 1 = running, 2 = abandoned. A request that timed out while still QUEUED must
     // never run: the client has been told it failed, and a retry would otherwise apply it twice.
     auto state = std::make_shared<std::atomic<int>>(0);
     // Nothing may escape this lambda. It is invoked by the wx event loop, which has no
-    // handler of its own, so an escaping exception is std::terminate — the socket would
-    // become a way for any client to kill the application. handle_on_main() catches what
-    // it knows about; this catches what it does not, and still answers the caller.
-    wxGetApp().CallAfter([prom, state, method, params, id]() {
+    // handler of its own, so an escaping exception is std::terminate.
+    wxGetApp().CallAfter([prom, state, id, fn = std::move(fn)]() {
         int queued = 0;
         if (!state->compare_exchange_strong(queued, 1)) return;   // abandoned by a timeout
         try {
-            prom->set_value(handle_on_main(method, params, id));
+            DesignPanel* panel = DesignPanel::ensure();
+            if (!panel) {
+                prom->set_value(rpc_error(id, -32001, "Design panel not ready"));
+                return;
+            }
+            panel->hydrate_from_model();
+            prom->set_value(fn(panel));
+        } catch (const Standard_Failure& ex) {
+            prom->set_value(rpc_error(id, -32000, std::string("OCCT: ") + (*ex.what() ? ex.what() : "failure")));
         } catch (const std::exception& ex) {
             prom->set_value(rpc_error(id, -32000, std::string("internal error: ") + ex.what()));
         } catch (...) {
@@ -2174,46 +2228,957 @@ std::string dispatch_request(const std::string& line)
         int queued = 0;
         if (state->compare_exchange_strong(queued, 2))
             return rpc_error(id, -32000, "main-thread timeout: the command was NOT run");
-        // Already running: it will finish, so wait for its real answer rather than report a
-        // failure for a command that is in fact being applied.
+        // Already running: wait for its real answer rather than report failure for a live mutation.
         fut.wait();
     }
     return fut.get();
 }
 
-// Read newline-delimited requests off one client connection until EOF. A line may not grow
-// past kMaxLine: a client that never sends a newline would otherwise grow this buffer until the
-// process runs out of memory.
-void serve_client(int cfd)
+// --- SCAD JSON helpers & worker-thread tools (UpstreamSyncMap ticket 28) ---
+// `pnp_cli scad {inspect, eval}` and `GeometryEngine::mesh_to_brep` run directly on the MCP
+// worker thread under PnpScadRunner's 30 s wall-clock deadline (outside call_on_main's 15 s
+// window); only busy-checks, document reads/mutations, recompute, and UI refresh touch wx.
+
+json scad_param_value_to_json(const PnpScadParamValue& v)
 {
-    constexpr size_t kMaxLine = 16u << 20;   // 16 MB — far above any real request
-    std::string buf;
-    char chunk[4096];
-    for (;;) {
-        ssize_t n = ::read(cfd, chunk, sizeof(chunk));
-        if (n <= 0) break;
-        buf.append(chunk, size_t(n));
-        if (buf.size() > kMaxLine && buf.find('\n') == std::string::npos) {
-            BOOST_LOG_TRIVIAL(error) << "MCP: request line over " << kMaxLine << " bytes; closing the connection";
-            return;
+    switch (v.type) {
+    case PnpScadParamValue::Type::Number: return v.number_val;
+    case PnpScadParamValue::Type::Bool:   return v.bool_val;
+    case PnpScadParamValue::Type::Text:   return v.text_val;
+    case PnpScadParamValue::Type::Vector: return v.vector_val;
+    }
+    return nullptr;
+}
+
+const char* scad_param_type_name(PnpScadParamValue::Type t)
+{
+    switch (t) {
+    case PnpScadParamValue::Type::Number: return "number";
+    case PnpScadParamValue::Type::Bool:   return "bool";
+    case PnpScadParamValue::Type::Text:   return "text";
+    case PnpScadParamValue::Type::Vector: return "vector";
+    }
+    return "number";
+}
+
+json scad_param_spec_to_json(const PnpScadParamSpec& sp)
+{
+    json ctrl;
+    switch (sp.control.kind) {
+    case PnpScadParamControl::Kind::Number:
+        ctrl = json{{"kind", "number"}};
+        break;
+    case PnpScadParamControl::Kind::Slider:
+        ctrl = json{{"kind", "slider"}, {"min", sp.control.min_value}, {"max", sp.control.max_value}};
+        if (sp.control.step_value) ctrl["step"] = *sp.control.step_value;
+        else                       ctrl["step"] = nullptr;
+        break;
+    case PnpScadParamControl::Kind::Checkbox:
+        ctrl = json{{"kind", "checkbox"}};
+        break;
+    case PnpScadParamControl::Kind::Text:
+        ctrl = json{{"kind", "text"}};
+        if (sp.control.max_length) ctrl["max_length"] = *sp.control.max_length;
+        else                       ctrl["max_length"] = nullptr;
+        break;
+    case PnpScadParamControl::Kind::Dropdown: {
+        json choices = json::array();
+        for (const auto& ch : sp.control.choices)
+            choices.push_back(json{{"value", scad_param_value_to_json(ch.value)}, {"label", ch.label}});
+        ctrl = json{{"kind", "dropdown"}, {"choices", std::move(choices)}};
+        break;
+    }
+    case PnpScadParamControl::Kind::Vector:
+        ctrl = json{{"kind", "vector"}, {"length", sp.control.vector_length}};
+        break;
+    }
+    return json{
+        {"name", sp.name},
+        {"group", sp.group ? json(*sp.group) : json(nullptr)},
+        {"description", sp.description ? json(*sp.description) : json(nullptr)},
+        {"type", scad_param_type_name(sp.default_value.type)},
+        {"default", scad_param_value_to_json(sp.default_value)},
+        {"control", std::move(ctrl)},
+    };
+}
+
+json scad_diagnostics_to_json(const std::string& src, const std::vector<PnpScadDiagnostic>& diags)
+{
+    json out = json::array();
+    for (const PnpScadDiagnostic& d : diags) {
+        json span = nullptr;
+        if (d.span) {
+            const ScadLineCol s = scad_byte_offset_to_line_col(src, d.span->start);
+            const ScadLineCol e = scad_byte_offset_to_line_col(src, d.span->end);
+            span = json{
+                {"start", d.span->start}, {"end", d.span->end},
+                {"start_line", s.line}, {"start_col", s.col},
+                {"end_line", e.line}, {"end_col", e.col},
+            };
         }
-        size_t nl;
-        while ((nl = buf.find('\n')) != std::string::npos) {
-            std::string line = buf.substr(0, nl);
-            buf.erase(0, nl + 1);
-            if (line.empty()) continue;
-            std::string reply = dispatch_request(line);
-            reply.push_back('\n');
-            // Never a bare write(): a client that hangs up between its request and our
-            // reply raises SIGPIPE, whose default action kills the process — so closing
-            // a socket mid-call would take the GUI with it.
-#ifdef MSG_NOSIGNAL
-            if (::send(cfd, reply.data(), reply.size(), MSG_NOSIGNAL) < 0) return;
-#else
-            if (::write(cfd, reply.data(), reply.size()) < 0) return;   // SO_NOSIGPIPE set at accept
-#endif
+        out.push_back(json{
+            {"stage", d.stage},
+            {"class", d.diag_class},
+            {"code", d.code},
+            {"message", d.message},
+            {"span", std::move(span)},
+        });
+    }
+    return out;
+}
+
+json scad_error_to_json(const std::optional<PnpScadError>& err)
+{
+    if (!err) return nullptr;
+    return json{
+        {"code", err->code},
+        {"kind", err->kind},
+        {"parameter", err->parameter ? json(*err->parameter) : json(nullptr)},
+        {"message", err->message},
+    };
+}
+
+json scad_mesh_stats_to_json(const GeometryEngine::MeshBrepStats& st)
+{
+    return json{
+        {"input_triangles", st.input_tris},
+        {"kept_triangles", st.kept_tris},
+        {"degenerate_collapsed", st.degenerate_collapsed},
+        {"degenerate_sliver", st.degenerate_sliver},
+        {"faces_built", st.faces_built},
+        {"faces_failed", st.faces_failed},
+        {"faces_final", st.faces_final},
+        {"unique_edges", st.unique_edges},
+        {"boundary_edges", st.boundary_edges},
+        {"nonmanifold_edges", st.nonmanifold_edges},
+        {"watertight", st.watertight},
+        {"is_solid", st.is_solid},
+        {"volume", st.volume},
+    };
+}
+
+json scad_inspect_result_to_json(const std::string& src, const PnpScadInspectResult& r)
+{
+    json params = json::array();
+    for (const auto& sp : r.params)
+        params.push_back(scad_param_spec_to_json(sp));
+    return json{
+        {"ok", r.ok},
+        {"params", std::move(params)},
+        {"diagnostics", scad_diagnostics_to_json(src, r.diagnostics)},
+        {"error", scad_error_to_json(r.error)},
+    };
+}
+
+std::string json_param_value_to_scad_expr(const json& v)
+{
+    if (v.is_string()) return v.get<std::string>();
+    if (v.is_boolean()) return v.get<bool>() ? "true" : "false";
+    if (v.is_number() || v.is_array()) return v.dump();
+    throw std::runtime_error("SCAD parameter value must be a string expression, number, boolean, or array");
+}
+
+bool read_scad_file_utf8(const std::string& path, std::string& out, std::string& err)
+{
+    boost::nowide::ifstream ifs(path, std::ios::binary);
+    if (!ifs) {
+        err = "could not read SCAD file: " + path;
+        return false;
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    if (ifs.bad()) {
+        err = "failed reading SCAD file: " + path;
+        return false;
+    }
+    out = oss.str();
+    return true;
+}
+
+struct McpBackendProbeInfo {
+    bool                    available{false};
+    bool                    scad_available{false};
+    boost::filesystem::path cli_path;
+};
+
+struct McpScadFeatureSnap {
+    std::string                        name;
+    std::string                        source;
+    std::map<std::string, std::string> params;
+    double                             extrude_height{0.0};
+    std::string                        source_path;
+    double                             tolerance{0.01};
+    double                             merge_angle_deg{5.0};
+    int                                bodies_count{0};
+};
+
+// Worker-thread evaluation + mesh_to_brep helper shared by scad_create and scad_update.
+bool eval_scad_to_brep_on_worker(
+    const boost::filesystem::path&            cli_path,
+    const std::string&                        source,
+    const std::string&                        label,
+    const std::map<std::string, std::string>& param_map,
+    double                                    extrude_height,
+    double                                    tolerance,
+    double                                    merge_angle_deg,
+    PnpScadEvalResult&                        eval_res,
+    TopoDS_Shape&                             out_shape,
+    GeometryEngine::MeshBrepStats&            out_stats,
+    std::string&                              conv_err)
+{
+    const boost::filesystem::path temp_stl = scad_make_temp_stl_path("orca_scad_mcp");
+    ScopeGuard cleanup([&temp_stl]() {
+        boost::system::error_code ec;
+        boost::filesystem::remove(temp_stl, ec);
+    });
+
+    PnpScadEvalOptions opts;
+    for (const auto& kv : param_map)
+        opts.params.push_back({kv.first, kv.second});
+    if (extrude_height > 0.0)
+        opts.extrude_height_mm = extrude_height;
+    opts.output_format = "stl";
+    opts.timeout_ms    = PnpScadRunner::DEFAULT_TIMEOUT_MS;
+
+    PnpScadRunner runner(cli_path);
+    eval_res = runner.evaluate(PnpScadInput::from_text(source, label), opts, temp_stl, nullptr);
+    if (!eval_res.ok)
+        return false;
+
+    TriangleMesh mesh;
+    if (!mesh.ReadSTLFile(temp_stl.string().c_str())) {
+        conv_err = "could not read evaluated STL mesh";
+        return false;
+    }
+    if (mesh.its.indices.empty()) {
+        conv_err = "evaluated SCAD mesh contains no triangles";
+        return false;
+    }
+    try {
+        out_shape = GeometryEngine::mesh_to_brep(mesh.its, tolerance, merge_angle_deg, out_stats);
+        if (out_shape.IsNull()) {
+            conv_err = "mesh_to_brep produced no geometry";
+            return false;
+        }
+    } catch (const Standard_Failure& ex) {
+        conv_err = std::string("OCCT mesh_to_brep: ") + (*ex.what() ? ex.what() : "failure");
+        return false;
+    } catch (const std::exception& ex) {
+        conv_err = std::string("mesh_to_brep: ") + ex.what();
+        return false;
+    }
+    return true;
+}
+
+std::string dispatch_scad_request(const std::string& method, const json& params, const json& id)
+{
+    if (!params.is_object())
+        return rpc_error(id, -32602, "params must be a JSON object");
+
+    // --- 1. scad_inspect (read-only) ---
+    if (method == "scad_inspect") {
+        const bool has_src  = params.contains("source") && !params["source"].is_null();
+        const bool has_path = params.contains("path") && !params["path"].is_null();
+        const bool has_feat = params.contains("feature") && !params["feature"].is_null();
+        if (int(has_src) + int(has_path) + int(has_feat) != 1)
+            return rpc_error(id, -32602, "scad_inspect requires exactly one of 'source', 'path', or 'feature'");
+
+        McpBackendProbeInfo backend;
+        std::string         source_text;
+        std::string         label = "<inline.scad>";
+        std::string         main_err;
+
+        const std::string hop = call_on_main(id, [&](DesignPanel* panel) -> std::string {
+            backend.available      = PnpBackend::get().available();
+            backend.scad_available = PnpBackend::get().scad_available();
+            backend.cli_path       = PnpBackend::get().cli_path();
+            if (has_feat) {
+                if (!params["feature"].is_number_integer())
+                    return rpc_error(id, -32602, "'feature' must be an integer");
+                const int fi = params["feature"].get<int>();
+                CadDocument& doc = panel->mcp_doc();
+                if (fi < 0 || fi >= int(doc.features.size()))
+                    return rpc_error(id, -32000, "feature index out of range");
+                if (!doc.features[fi].is_scad())
+                    return rpc_error(id, -32000, "feature " + std::to_string(fi) + " is not a SCAD feature");
+                source_text = doc.features[fi].scad_source;
+                label       = !doc.features[fi].scad_source_path.empty()
+                                  ? boost::filesystem::path(doc.features[fi].scad_source_path).filename().string()
+                                  : doc.features[fi].name;
+            }
+            return {};
+        });
+        if (!hop.empty()) return hop;
+
+        if (!backend.available || !backend.scad_available) {
+            return rpc_result(id, json{
+                {"ok", false}, {"params", json::array()}, {"diagnostics", json::array()},
+                {"error", json{{"code", "SCAD_SUPPORT_DISABLED"}, {"kind", "backend_disabled"},
+                               {"parameter", nullptr},
+                               {"message", "pnp_cli backend does not have OpenSCAD support enabled"}}},
+            });
+        }
+
+        if (has_src) {
+            if (!params["source"].is_string())
+                return rpc_error(id, -32602, "'source' must be a string");
+            source_text = params["source"].get<std::string>();
+        } else if (has_path) {
+            if (!params["path"].is_string())
+                return rpc_error(id, -32602, "'path' must be a string");
+            const std::string p = params["path"].get<std::string>();
+            if (!read_scad_file_utf8(p, source_text, main_err))
+                return rpc_error(id, -32000, main_err);
+            label = boost::filesystem::path(p).filename().string();
+        }
+
+        PnpScadRunner runner(backend.cli_path);
+        const PnpScadInspectResult r = runner.inspect(PnpScadInput::from_text(source_text, label));
+        return rpc_result(id, scad_inspect_result_to_json(source_text, r));
+    }
+
+    // --- 2. scad_get (read-only) ---
+    if (method == "scad_get") {
+        if (!params.contains("feature") || !params["feature"].is_number_integer())
+            return rpc_error(id, -32602, "scad_get requires integer 'feature'");
+        const int fi = params["feature"].get<int>();
+
+        McpBackendProbeInfo backend;
+        McpScadFeatureSnap  snap;
+        const std::string hop = call_on_main(id, [&](DesignPanel* panel) -> std::string {
+            backend.available      = PnpBackend::get().available();
+            backend.scad_available = PnpBackend::get().scad_available();
+            backend.cli_path       = PnpBackend::get().cli_path();
+            CadDocument& doc = panel->mcp_doc();
+            if (fi < 0 || fi >= int(doc.features.size()))
+                return rpc_error(id, -32000, "feature index out of range");
+            const CadFeature& f = doc.features[fi];
+            if (!f.is_scad())
+                return rpc_error(id, -32000, "feature " + std::to_string(fi) + " is not a SCAD feature");
+            snap.name            = f.name;
+            snap.source          = f.scad_source;
+            snap.params          = f.scad_params;
+            snap.extrude_height  = f.scad_extrude_height;
+            snap.source_path     = f.scad_source_path;
+            snap.tolerance       = f.scad_mesh_tolerance;
+            snap.merge_angle_deg = f.scad_mesh_merge_angle;
+            return {};
+        });
+        if (!hop.empty()) return hop;
+
+        json schema = nullptr;
+        if (backend.available && backend.scad_available) {
+            PnpScadRunner runner(backend.cli_path);
+            const std::string label = !snap.source_path.empty()
+                ? boost::filesystem::path(snap.source_path).filename().string()
+                : snap.name;
+            const PnpScadInspectResult r = runner.inspect(PnpScadInput::from_text(snap.source, label));
+            schema = scad_inspect_result_to_json(snap.source, r);
+        }
+
+        json params_obj = json::object();
+        for (const auto& kv : snap.params)
+            params_obj[kv.first] = kv.second;
+
+        return rpc_result(id, json{
+            {"feature", fi},
+            {"name", snap.name},
+            {"source", snap.source},
+            {"params", std::move(params_obj)},
+            {"extrude_height", snap.extrude_height},
+            {"source_path", snap.source_path},
+            {"tolerance", snap.tolerance},
+            {"merge_angle_deg", snap.merge_angle_deg},
+            {"schema", std::move(schema)},
+        });
+    }
+
+    // --- 3. scad_create ---
+    if (method == "scad_create") {
+        const bool has_src  = params.contains("source") && !params["source"].is_null();
+        const bool has_path = params.contains("path") && !params["path"].is_null();
+        if (int(has_src) + int(has_path) != 1)
+            return rpc_error(id, -32602, "scad_create requires exactly one of 'source' or 'path'");
+
+        std::string source_text;
+        std::string source_path;
+        std::string label = "<inline.scad>";
+        if (has_src) {
+            if (!params["source"].is_string())
+                return rpc_error(id, -32602, "'source' must be a string");
+            source_text = params["source"].get<std::string>();
+        } else {
+            if (!params["path"].is_string())
+                return rpc_error(id, -32602, "'path' must be a string");
+            source_path = params["path"].get<std::string>();
+            std::string read_err;
+            if (!read_scad_file_utf8(source_path, source_text, read_err))
+                return rpc_error(id, -32000, read_err);
+            label = boost::filesystem::path(source_path).filename().string();
+        }
+        if (source_text.empty())
+            return rpc_error(id, -32602, "SCAD source must be non-empty");
+
+        std::map<std::string, std::string> param_map;
+        if (params.contains("params") && !params["params"].is_null()) {
+            if (!params["params"].is_object())
+                return rpc_error(id, -32602, "'params' must be an object mapping NAME -> EXPR");
+            try {
+                for (auto it = params["params"].begin(); it != params["params"].end(); ++it)
+                    if (!it.value().is_null())
+                        param_map[it.key()] = json_param_value_to_scad_expr(it.value());
+            } catch (const std::exception& ex) {
+                return rpc_error(id, -32602, ex.what());
+            }
+        }
+        const double extrude_height  = params.contains("extrude_height") && !params["extrude_height"].is_null()
+                                           ? params["extrude_height"].get<double>() : 0.0;
+        const double tolerance       = params.value("tolerance", 0.01);
+        const double merge_angle_deg = params.value("merge_angle_deg", 5.0);
+        const std::string req_name   = params.value("name", std::string());
+
+        // Step A: busy-check & backend probe on main thread before spawning pnp_cli.
+        McpBackendProbeInfo backend;
+        int current_bodies = 0;
+        const std::string pre_hop = call_on_main(id, [&](DesignPanel* panel) -> std::string {
+            std::string why;
+            if (panel->mcp_busy(false, why))
+                return rpc_error(id, -32002, "Design tab busy: " + why);
+            backend.available      = PnpBackend::get().available();
+            backend.scad_available = PnpBackend::get().scad_available();
+            backend.cli_path       = PnpBackend::get().cli_path();
+            current_bodies         = int(panel->mcp_doc().bodies.size());
+            return {};
+        });
+        if (!pre_hop.empty()) return pre_hop;
+
+        if (!backend.available || !backend.scad_available) {
+            return rpc_result(id, json{
+                {"ok", false}, {"feature", -1}, {"bodies", current_bodies},
+                {"mesh_stats", nullptr}, {"diagnostics", json::array()},
+                {"error", json{{"code", "SCAD_SUPPORT_DISABLED"}, {"kind", "backend_disabled"},
+                               {"parameter", nullptr},
+                               {"message", "pnp_cli backend does not have OpenSCAD support enabled"}}},
+            });
+        }
+
+        // Step B: run pnp_cli + mesh_to_brep on MCP worker thread.
+        PnpScadEvalResult eval_res;
+        TopoDS_Shape shape;
+        GeometryEngine::MeshBrepStats st;
+        std::string conv_err;
+        if (!eval_scad_to_brep_on_worker(backend.cli_path, source_text, label, param_map,
+                                         extrude_height, tolerance, merge_angle_deg,
+                                         eval_res, shape, st, conv_err)) {
+            json err_obj = eval_res.error
+                ? scad_error_to_json(eval_res.error)
+                : json{{"code", "MESH_TO_BREP_FAILED"}, {"kind", "geometry"},
+                       {"parameter", nullptr}, {"message", conv_err}};
+            return rpc_result(id, json{
+                {"ok", false}, {"feature", -1}, {"bodies", current_bodies},
+                {"mesh_stats", conv_err.empty() ? json(nullptr) : scad_mesh_stats_to_json(st)},
+                {"diagnostics", scad_diagnostics_to_json(source_text, eval_res.diagnostics)},
+                {"error", std::move(err_obj)},
+            });
+        }
+
+        // Step C: attach feature, recompute, and refresh UI on main thread.
+        return call_on_main(id, [&](DesignPanel* panel) -> std::string {
+            std::string why;
+            if (panel->mcp_busy(false, why))
+                return rpc_error(id, -32002, "Design tab busy: " + why);
+
+            CadDocument& doc = panel->mcp_doc();
+            doc.checkpoint();
+            const int idx = int(doc.features.size());
+            CadFeature f;
+            f.type                  = CadFeatureType::Import;
+            f.mode                  = BooleanMode::New;
+            f.name                  = !req_name.empty() ? req_name
+                                      : (!source_path.empty() ? boost::filesystem::path(source_path).stem().string()
+                                                              : ("OpenSCAD" + std::to_string(idx + 1)));
+            f.imported_solid        = shape;
+            f.scad_source           = source_text;
+            f.scad_params           = param_map;
+            f.scad_extrude_height   = extrude_height;
+            f.scad_source_path      = source_path;
+            f.scad_mesh_tolerance   = tolerance;
+            f.scad_mesh_merge_angle = merge_angle_deg;
+            doc.features.push_back(std::move(f));
+
+            const bool ok = doc.recompute();
+            if (!ok) {
+                const std::string err_why = doc.error;
+                doc.undo();
+                panel->mcp_after_change();
+                return rpc_result(id, json{
+                    {"ok", false}, {"feature", -1}, {"bodies", int(doc.bodies.size())},
+                    {"mesh_stats", scad_mesh_stats_to_json(st)},
+                    {"diagnostics", scad_diagnostics_to_json(source_text, eval_res.diagnostics)},
+                    {"error", json{{"code", "RECOMPUTE_FAILED"}, {"kind", "cad"},
+                                   {"parameter", nullptr}, {"message", err_why}}},
+                });
+            }
+            panel->mcp_after_change();
+            return rpc_result(id, json{
+                {"ok", true}, {"feature", idx}, {"bodies", int(doc.bodies.size())},
+                {"mesh_stats", scad_mesh_stats_to_json(st)},
+                {"diagnostics", scad_diagnostics_to_json(source_text, eval_res.diagnostics)},
+                {"error", nullptr},
+            });
+        });
+    }
+
+    // --- 4. scad_update (transactional) ---
+    if (method == "scad_update") {
+        if (!params.contains("feature") || !params["feature"].is_number_integer())
+            return rpc_error(id, -32602, "scad_update requires integer 'feature'");
+        const int fi = params["feature"].get<int>();
+
+        // Step A: busy-check + snapshot existing SCAD feature on main thread.
+        McpBackendProbeInfo backend;
+        McpScadFeatureSnap  snap;
+        const std::string pre_hop = call_on_main(id, [&](DesignPanel* panel) -> std::string {
+            std::string why;
+            if (panel->mcp_busy(false, why))
+                return rpc_error(id, -32002, "Design tab busy: " + why);
+            if (params.contains("generation")) {
+                if (!params["generation"].is_number_unsigned())
+                    return rpc_error(id, -32602, "generation must be an unsigned integer");
+                const uint64_t want = params["generation"].get<uint64_t>();
+                const uint64_t have = panel->mcp_doc().topo_generation;
+                if (want != have)
+                    return rpc_error(id, -32010, "stale generation " + std::to_string(want) + " (current " + std::to_string(have) + ")");
+            }
+            backend.available      = PnpBackend::get().available();
+            backend.scad_available = PnpBackend::get().scad_available();
+            backend.cli_path       = PnpBackend::get().cli_path();
+
+            CadDocument& doc = panel->mcp_doc();
+            if (fi < 0 || fi >= int(doc.features.size()))
+                return rpc_error(id, -32000, "feature index out of range");
+            const CadFeature& f = doc.features[fi];
+            if (!f.is_scad())
+                return rpc_error(id, -32000, "feature " + std::to_string(fi) + " is not a SCAD feature");
+            snap.name            = f.name;
+            snap.source          = f.scad_source;
+            snap.params          = f.scad_params;
+            snap.extrude_height  = f.scad_extrude_height;
+            snap.source_path     = f.scad_source_path;
+            snap.tolerance       = f.scad_mesh_tolerance;
+            snap.merge_angle_deg = f.scad_mesh_merge_angle;
+            snap.bodies_count    = int(doc.bodies.size());
+            return {};
+        });
+        if (!pre_hop.empty()) return pre_hop;
+
+        if (!backend.available || !backend.scad_available) {
+            return rpc_result(id, json{
+                {"ok", false}, {"feature", fi}, {"bodies", snap.bodies_count},
+                {"mesh_stats", nullptr}, {"diagnostics", json::array()},
+                {"error", json{{"code", "SCAD_SUPPORT_DISABLED"}, {"kind", "backend_disabled"},
+                               {"parameter", nullptr},
+                               {"message", "pnp_cli backend does not have OpenSCAD support enabled"}}},
+            });
+        }
+
+        // Merge requested updates into the snapshotted SCAD spec.
+        if (params.contains("source") && !params["source"].is_null()) {
+            if (!params["source"].is_string())
+                return rpc_error(id, -32602, "'source' must be a string");
+            snap.source = params["source"].get<std::string>();
+            if (snap.source.empty())
+                return rpc_error(id, -32602, "SCAD source must be non-empty");
+        }
+        const bool replace_params = params.value("replace_params", false);
+        if (replace_params)
+            snap.params.clear();
+        if (params.contains("params") && !params["params"].is_null()) {
+            if (!params["params"].is_object())
+                return rpc_error(id, -32602, "'params' must be an object mapping NAME -> EXPR");
+            try {
+                for (auto it = params["params"].begin(); it != params["params"].end(); ++it) {
+                    if (it.value().is_null())
+                        snap.params.erase(it.key());
+                    else
+                        snap.params[it.key()] = json_param_value_to_scad_expr(it.value());
+                }
+            } catch (const std::exception& ex) {
+                return rpc_error(id, -32602, ex.what());
+            }
+        }
+        if (params.contains("extrude_height")) {
+            snap.extrude_height = params["extrude_height"].is_null() ? 0.0 : params["extrude_height"].get<double>();
+        }
+        if (params.contains("tolerance") && !params["tolerance"].is_null())
+            snap.tolerance = params["tolerance"].get<double>();
+        if (params.contains("merge_angle_deg") && !params["merge_angle_deg"].is_null())
+            snap.merge_angle_deg = params["merge_angle_deg"].get<double>();
+
+        // Step B: run pnp_cli + mesh_to_brep on MCP worker thread.
+        const std::string label = !snap.source_path.empty()
+            ? boost::filesystem::path(snap.source_path).filename().string()
+            : snap.name;
+        PnpScadEvalResult eval_res;
+        TopoDS_Shape shape;
+        GeometryEngine::MeshBrepStats st;
+        std::string conv_err;
+        if (!eval_scad_to_brep_on_worker(backend.cli_path, snap.source, label, snap.params,
+                                         snap.extrude_height, snap.tolerance, snap.merge_angle_deg,
+                                         eval_res, shape, st, conv_err)) {
+            json err_obj = eval_res.error
+                ? scad_error_to_json(eval_res.error)
+                : json{{"code", "MESH_TO_BREP_FAILED"}, {"kind", "geometry"},
+                       {"parameter", nullptr}, {"message", conv_err}};
+            return rpc_result(id, json{
+                {"ok", false}, {"feature", fi}, {"bodies", snap.bodies_count},
+                {"mesh_stats", conv_err.empty() ? json(nullptr) : scad_mesh_stats_to_json(st)},
+                {"diagnostics", scad_diagnostics_to_json(snap.source, eval_res.diagnostics)},
+                {"error", std::move(err_obj)},
+            });
+        }
+
+        // Step C: transactional replace_feature + recompute + UI refresh on main thread.
+        return call_on_main(id, [&](DesignPanel* panel) -> std::string {
+            std::string why;
+            if (panel->mcp_busy(false, why))
+                return rpc_error(id, -32002, "Design tab busy: " + why);
+
+            CadDocument& doc = panel->mcp_doc();
+            if (fi < 0 || fi >= int(doc.features.size()) || !doc.features[fi].is_scad())
+                return rpc_error(id, -32000, "SCAD feature index changed during evaluation");
+
+            doc.checkpoint();
+            CadFeature edited        = doc.features[fi];
+            edited.imported_solid        = shape;
+            edited.scad_source           = snap.source;
+            edited.scad_params           = snap.params;
+            edited.scad_extrude_height   = snap.extrude_height;
+            edited.scad_mesh_tolerance   = snap.tolerance;
+            edited.scad_mesh_merge_angle = snap.merge_angle_deg;
+
+            const bool ok = doc.replace_feature(fi, edited);
+            if (!ok) {
+                const std::string err_why = doc.error;
+                doc.abandon_checkpoint();
+                panel->mcp_after_change();
+                return rpc_result(id, json{
+                    {"ok", false}, {"feature", fi}, {"bodies", int(doc.bodies.size())},
+                    {"mesh_stats", scad_mesh_stats_to_json(st)},
+                    {"diagnostics", scad_diagnostics_to_json(snap.source, eval_res.diagnostics)},
+                    {"error", json{{"code", "RECOMPUTE_FAILED"}, {"kind", "cad"},
+                                   {"parameter", nullptr}, {"message", err_why}}},
+                });
+            }
+            panel->mcp_after_change();
+            return rpc_result(id, json{
+                {"ok", true}, {"feature", fi}, {"bodies", int(doc.bodies.size())},
+                {"mesh_stats", scad_mesh_stats_to_json(st)},
+                {"diagnostics", scad_diagnostics_to_json(snap.source, eval_res.diagnostics)},
+                {"error", nullptr},
+            });
+        });
+    }
+
+    return rpc_error(id, -32601, "Unknown method: " + method);
+}
+
+// Marshal a request to the main thread (or run SCAD worker-thread tools) and return the JSON-RPC reply.
+std::string dispatch_request(const std::string& line)
+{
+    json req;
+    try { req = json::parse(line); }
+    catch (const std::exception& ex) { return rpc_error(nullptr, -32700, std::string("parse error: ") + ex.what()); }
+
+    json id            = req.contains("id") ? req["id"] : json(nullptr);
+    std::string method = req.value("method", std::string());
+    json params        = req.contains("params") ? req["params"] : json::object();
+    if (method.empty()) return rpc_error(id, -32600, "missing method");
+
+    if (method == "scad_inspect" || method == "scad_create" || method == "scad_update" || method == "scad_get") {
+        try {
+            return dispatch_scad_request(method, params, id);
+        } catch (const Standard_Failure& ex) {
+            return rpc_error(id, -32000, std::string("OCCT: ") + (*ex.what() ? ex.what() : "failure"));
+        } catch (const std::exception& ex) {
+            return rpc_error(id, -32000, ex.what());
         }
     }
+
+    return call_on_main(id, [&](DesignPanel*) -> std::string {
+        return handle_on_main(method, params, id);
+    });
+}
+
+// --- Socket transport (POSIX AF_UNIX + Windows Winsock AF_UNIX) ------------
+
+#ifdef _WIN32
+
+using McpSocket = SOCKET;
+constexpr McpSocket kInvalidSocket = INVALID_SOCKET;
+
+void close_socket(McpSocket s)
+{
+    if (s != INVALID_SOCKET)
+        ::closesocket(s);
+}
+
+bool send_all(McpSocket s, const char* data, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        const int chunk = static_cast<int>(std::min<size_t>(len - sent, 65536u));
+        const int n = ::send(s, data + sent, chunk, 0);
+        if (n <= 0)
+            return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+int recv_chunk(McpSocket s, char* buf, size_t cap)
+{
+    return ::recv(s, buf, static_cast<int>(cap), 0);
+}
+
+enum class WinPathKind { Missing, Socket, NonSocket };
+
+WinPathKind classify_windows_socket_path(const std::wstring& wpath)
+{
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = ::FindFirstFileW(wpath.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            return WinPathKind::Missing;
+        // Ambiguous error (e.g. access denied): refuse to overwrite.
+        return WinPathKind::NonSocket;
+    }
+    ::FindClose(h);
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+        fd.dwReserved0 == IO_REPARSE_TAG_AF_UNIX)
+        return WinPathKind::Socket;
+    return WinPathKind::NonSocket;
+}
+
+bool get_current_user_sid(std::vector<BYTE>& storage, PSID& out_sid, std::string& err)
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        err = "OpenProcessToken failed (" + std::to_string(::GetLastError()) + ")";
+        return false;
+    }
+    ScopeGuard close_tok([token]() { ::CloseHandle(token); });
+
+    DWORD needed = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (needed == 0) {
+        err = "GetTokenInformation(TokenUser) size query failed";
+        return false;
+    }
+    storage.assign(needed, 0);
+    if (!::GetTokenInformation(token, TokenUser, storage.data(), needed, &needed)) {
+        err = "GetTokenInformation(TokenUser) failed (" + std::to_string(::GetLastError()) + ")";
+        return false;
+    }
+    out_sid = reinterpret_cast<TOKEN_USER*>(storage.data())->User.Sid;
+    return out_sid != nullptr && ::IsValidSid(out_sid);
+}
+
+bool create_owner_only_dacl(PSID user_sid, PACL& out_dacl, std::string& err)
+{
+    EXPLICIT_ACCESSW ea{};
+    ea.grfAccessPermissions = FILE_ALL_ACCESS;
+    ea.grfAccessMode        = SET_ACCESS;
+    ea.grfInheritance       = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+    ea.Trustee.TrusteeForm  = TRUSTEE_IS_SID;
+    ea.Trustee.TrusteeType  = TRUSTEE_IS_USER;
+    ea.Trustee.ptstrName    = reinterpret_cast<LPWSTR>(user_sid);
+
+    const DWORD rc = ::SetEntriesInAclW(1, &ea, nullptr, &out_dacl);
+    if (rc != ERROR_SUCCESS || out_dacl == nullptr) {
+        err = "SetEntriesInAclW failed (" + std::to_string(rc) + ")";
+        return false;
+    }
+    return true;
+}
+
+bool ensure_windows_default_mcp_dir(const std::wstring& dir_w, PSID user_sid, std::string& err)
+{
+    PACL dacl = nullptr;
+    if (!create_owner_only_dacl(user_sid, dacl, err))
+        return false;
+    ScopeGuard free_dacl([dacl]() { ::LocalFree(dacl); });
+
+    SECURITY_DESCRIPTOR sd{};
+    if (!::InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+        !::SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE) ||
+        !::SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+        err = "InitializeSecurityDescriptor/SetSecurityDescriptorDacl failed (" + std::to_string(::GetLastError()) + ")";
+        return false;
+    }
+
+    // Ensure parent directory (%LOCALAPPDATA%\OrcaSlicer) exists before creating `mcp`.
+    boost::system::error_code ec;
+    const boost::filesystem::path dir_path(dir_w);
+    if (dir_path.has_parent_path())
+        boost::filesystem::create_directories(dir_path.parent_path(), ec);
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength              = sizeof(sa);
+    sa.lpSecurityDescriptor = &sd;
+    sa.bInheritHandle       = FALSE;
+
+    if (!::CreateDirectoryW(dir_w.c_str(), &sa)) {
+        const DWORD ce = ::GetLastError();
+        if (ce != ERROR_ALREADY_EXISTS) {
+            err = "CreateDirectoryW failed (" + std::to_string(ce) + ")";
+            return false;
+        }
+        const DWORD attrs = ::GetFileAttributesW(dir_w.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            err = "default MCP directory exists but is not a regular directory";
+            return false;
+        }
+        // Harden existing directory to owner-only protected DACL (strips inherited ACEs).
+        std::wstring mutable_dir = dir_w;
+        const DWORD rc = ::SetNamedSecurityInfoW(
+            &mutable_dir[0], SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            nullptr, nullptr, dacl, nullptr);
+        if (rc != ERROR_SUCCESS) {
+            err = "SetNamedSecurityInfoW failed (" + std::to_string(rc) + ")";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool verify_windows_dir_restricted(const std::wstring& dir_w, PSID user_sid, std::string& err)
+{
+    const DWORD attrs = ::GetFileAttributesW(dir_w.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        err = "MCP socket directory does not exist or is not a directory";
+        return false;
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        err = "MCP socket directory is a reparse point / symlink; refusing to listen";
+        return false;
+    }
+
+    PSID owner_sid = nullptr;
+    PACL dacl      = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const DWORD rc = ::GetNamedSecurityInfoW(
+        dir_w.c_str(), SE_FILE_OBJECT,
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &owner_sid, nullptr, &dacl, nullptr, &sd);
+    if (rc != ERROR_SUCCESS) {
+        err = "GetNamedSecurityInfoW failed (" + std::to_string(rc) + ")";
+        return false;
+    }
+    ScopeGuard free_sd([sd]() { if (sd) ::LocalFree(sd); });
+
+    if (dacl == nullptr) {
+        err = "MCP socket directory has a NULL DACL (world-accessible); refusing to listen";
+        return false;
+    }
+
+    ACL_SIZE_INFORMATION info{};
+    if (!::GetAclInformation(dacl, &info, sizeof(info), AclSizeInformation)) {
+        err = "GetAclInformation failed (" + std::to_string(::GetLastError()) + ")";
+        return false;
+    }
+
+    for (DWORD i = 0; i < info.AceCount; ++i) {
+        LPVOID raw_ace = nullptr;
+        if (!::GetAce(dacl, i, &raw_ace)) {
+            err = "GetAce failed";
+            return false;
+        }
+        auto* hdr = reinterpret_cast<PACE_HEADER>(raw_ace);
+        if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+            auto* allowed = reinterpret_cast<ACCESS_ALLOWED_ACE*>(raw_ace);
+            PSID ace_sid  = reinterpret_cast<PSID>(&allowed->SidStart);
+            const bool is_owner = ::EqualSid(ace_sid, user_sid) != 0;
+            const bool is_sys   = ::IsWellKnownSid(ace_sid, WinLocalSystemSid) != 0;
+            const bool is_admin = ::IsWellKnownSid(ace_sid, WinBuiltinAdministratorsSid) != 0;
+            if (!is_owner && !is_sys && !is_admin) {
+                LPWSTR sid_str = nullptr;
+                std::string sid_desc = "other principal";
+                if (::ConvertSidToStringSidW(ace_sid, &sid_str) && sid_str) {
+                    sid_desc = boost::nowide::narrow(sid_str);
+                    ::LocalFree(sid_str);
+                }
+                err = "MCP socket directory grants access to non-owner SID (" + sid_desc +
+                      "); restrict its ACL to the current user before starting ORCA_CAD_MCP";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::string resolve_windows_default_socket_path()
+{
+    std::wstring base_w;
+    DWORD len = ::GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (len > 1) {
+        base_w.resize(len - 1);
+        ::GetEnvironmentVariableW(L"LOCALAPPDATA", &base_w[0], len);
+    } else {
+        DWORD ulen = ::GetEnvironmentVariableW(L"USERPROFILE", nullptr, 0);
+        if (ulen > 1) {
+            base_w.resize(ulen - 1);
+            ::GetEnvironmentVariableW(L"USERPROFILE", &base_w[0], ulen);
+            base_w += L"\\AppData\\Local";
+        }
+    }
+    if (base_w.empty())
+        return {};
+    boost::filesystem::path p = boost::filesystem::path(base_w) / "OrcaSlicer" / "mcp" / "orca-cad-mcp.sock";
+    return boost::nowide::narrow(p.wstring());
+}
+
+std::wstring g_sock_path_w;
+
+void remove_socket_at_exit()
+{
+    if (!g_sock_path_w.empty() && classify_windows_socket_path(g_sock_path_w) == WinPathKind::Socket)
+        ::DeleteFileW(g_sock_path_w.c_str());
+}
+
+#else // !_WIN32
+
+using McpSocket = int;
+constexpr McpSocket kInvalidSocket = -1;
+
+void close_socket(McpSocket s)
+{
+    if (s >= 0)
+        ::close(s);
+}
+
+bool send_all(McpSocket s, const char* data, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+#ifdef MSG_NOSIGNAL
+        const ssize_t n = ::send(s, data + sent, len - sent, MSG_NOSIGNAL);
+#else
+        const ssize_t n = ::write(s, data + sent, len - sent);   // SO_NOSIGPIPE set at accept
+#endif
+        if (n <= 0)
+            return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+int recv_chunk(McpSocket s, char* buf, size_t cap)
+{
+    return static_cast<int>(::read(s, buf, cap));
 }
 
 // Where the socket lives, for the exit handler.
@@ -2226,8 +3191,126 @@ void remove_socket_at_exit()
         ::unlink(g_sock_path.c_str());
 }
 
-void server_thread(std::string sock_path)
+#endif
+
+// Read newline-delimited requests off one client connection until EOF. A line may not grow
+// past kMaxLine: a client that never sends a newline would otherwise grow this buffer until the
+// process runs out of memory.
+void serve_client(McpSocket cfd)
 {
+    constexpr size_t kMaxLine = 16u << 20;   // 16 MB — far above any real request
+    std::string buf;
+    char chunk[4096];
+    for (;;) {
+        const int n = recv_chunk(cfd, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        buf.append(chunk, size_t(n));
+        if (buf.size() > kMaxLine && buf.find('\n') == std::string::npos) {
+            BOOST_LOG_TRIVIAL(error) << "MCP: request line over " << kMaxLine << " bytes; closing the connection";
+            return;
+        }
+        size_t nl;
+        while ((nl = buf.find('\n')) != std::string::npos) {
+            std::string line = buf.substr(0, nl);
+            buf.erase(0, nl + 1);
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.empty()) continue;
+            std::string reply = dispatch_request(line);
+            reply.push_back('\n');
+            if (!send_all(cfd, reply.data(), reply.size()))
+                return;
+        }
+    }
+}
+
+void server_thread(std::string sock_path, bool is_default_path)
+{
+#ifdef _WIN32
+    WSADATA wsa{};
+    if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: WSAStartup failed (" << ::WSAGetLastError() << ")";
+        return;
+    }
+    ScopeGuard wsa_cleanup([]() { ::WSACleanup(); });
+
+    std::vector<BYTE> sid_buf;
+    PSID user_sid = nullptr;
+    std::string sec_err;
+    if (!get_current_user_sid(sid_buf, user_sid, sec_err)) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: " << sec_err;
+        return;
+    }
+
+    const std::wstring sock_w = boost::nowide::widen(sock_path);
+    const boost::filesystem::path dir_path = boost::filesystem::path(sock_w).parent_path();
+    const std::wstring dir_w = dir_path.wstring();
+    if (dir_w.empty()) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: invalid socket path (no parent directory): " << sock_path;
+        return;
+    }
+
+    if (is_default_path) {
+        if (!ensure_windows_default_mcp_dir(dir_w, user_sid, sec_err)) {
+            BOOST_LOG_TRIVIAL(error) << "MCP: cannot secure default socket directory: " << sec_err;
+            return;
+        }
+    }
+    if (!verify_windows_dir_restricted(dir_w, user_sid, sec_err)) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: " << sec_err << " (" << sock_path << ")";
+        return;
+    }
+
+    // Clear a stale socket from an earlier run — and ONLY an AF_UNIX socket.
+    const WinPathKind existing = classify_windows_socket_path(sock_w);
+    if (existing == WinPathKind::NonSocket) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: " << sock_path << " exists and is not a socket; refusing to replace it";
+        return;
+    }
+    if (existing == WinPathKind::Socket) {
+        if (!::DeleteFileW(sock_w.c_str())) {
+            BOOST_LOG_TRIVIAL(error) << "MCP: failed to remove stale socket " << sock_path
+                                     << " (" << ::GetLastError() << ")";
+            return;
+        }
+    }
+
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    if (sock_path.size() >= sizeof(addr.sun_path)) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: AF_UNIX path exceeds " << (sizeof(addr.sun_path) - 1) << " bytes: " << sock_path;
+        return;
+    }
+    std::memcpy(addr.sun_path, sock_path.data(), sock_path.size());
+
+    McpSocket sfd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (sfd == kInvalidSocket) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: AF_UNIX socket() failed (" << ::WSAGetLastError() << ")";
+        return;
+    }
+    ScopeGuard close_listen([sfd]() { close_socket(sfd); });
+
+    if (::bind(sfd, reinterpret_cast<sockaddr*>(&addr), static_cast<int>(sizeof(addr))) == SOCKET_ERROR) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: bind() failed on " << sock_path << " (" << ::WSAGetLastError() << ")";
+        return;
+    }
+    if (::listen(sfd, 1) == SOCKET_ERROR) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: listen() failed (" << ::WSAGetLastError() << ")";
+        ::DeleteFileW(sock_w.c_str());
+        return;
+    }
+    g_sock_path_w = sock_w;
+    std::atexit(remove_socket_at_exit);
+    BOOST_LOG_TRIVIAL(info) << "MCP control listening on " << sock_path;
+
+    for (;;) {
+        McpSocket cfd = ::accept(sfd, nullptr, nullptr);
+        if (cfd == kInvalidSocket) continue;
+        serve_client(cfd);
+        close_socket(cfd);
+    }
+#else
+    (void)is_default_path;
     // Clear a stale socket from an earlier run — and ONLY a socket. ORCA_CAD_MCP names a path,
     // and unlinking it unconditionally deleted whatever file that path happened to be.
     {
@@ -2240,7 +3323,7 @@ void server_thread(std::string sock_path)
             ::unlink(sock_path.c_str());
         }
     }
-    int sfd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    McpSocket sfd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (sfd < 0) { BOOST_LOG_TRIVIAL(error) << "MCP: socket() failed"; return; }
 
     sockaddr_un addr{};
@@ -2276,8 +3359,9 @@ void server_thread(std::string sock_path)
         ::setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
 #endif
         serve_client(cfd);
-        ::close(cfd);
+        close_socket(cfd);
     }
+#endif
 }
 
 } // namespace
@@ -2286,19 +3370,21 @@ void start_mcp_control_if_enabled()
 {
     const char* env = std::getenv("ORCA_CAD_MCP");
     if (!env || !*env) return;
-    std::string path = (std::strcmp(env, "1") == 0) ? "/tmp/orca-cad-mcp.sock" : env;
+
+    const bool is_default = (std::strcmp(env, "1") == 0);
+#ifdef _WIN32
+    std::string path = is_default ? resolve_windows_default_socket_path() : std::string(env);
+    if (path.empty()) {
+        BOOST_LOG_TRIVIAL(error) << "MCP: could not resolve %LOCALAPPDATA% for default socket path";
+        return;
+    }
+#else
+    std::string path = is_default ? "/tmp/orca-cad-mcp.sock" : std::string(env);
+#endif
     static bool started = false;
     if (started) return;
     started = true;
-    std::thread(server_thread, path).detach();
+    std::thread(server_thread, std::move(path), is_default).detach();
 }
 
 }} // namespace Slic3r::GUI
-
-#else  // _WIN32
-
-namespace Slic3r { namespace GUI {
-void start_mcp_control_if_enabled() {}   // ponytail: no Windows transport yet
-}}
-
-#endif

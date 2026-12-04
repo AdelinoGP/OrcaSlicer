@@ -74,12 +74,25 @@ struct CadFeature {
     // precedence over the entities/profile/shape paths in the Extrude case.
     std::vector<std::vector<std::vector<Vec2d>>> imported_regions;
 
-    // Imported rigid 3D B-rep solid (STEP). When the feature type is Import this carries
-    // the OCCT shape verbatim — it is adopted as a base body in route_feature (no parametric
-    // recipe). Downstream face/edge features (fillet/chamfer/cut/shell/...) act on it like any
-    // other body. TopoDS_Shape is a cheap handle, so copying it through recompute/checkpoint
-    // snapshots is cheap. Saved with the recipe as a BRep string (see save()/load()).
+    // Imported rigid 3D B-rep solid (STEP / mesh / cached OpenSCAD fallback). When the feature
+    // type is Import this carries the OCCT shape verbatim — it is adopted as a base body in
+    // route_feature (no subprocess execution). Downstream face/edge features (fillet/chamfer/
+    // cut/shell/...) act on it like any other body. TopoDS_Shape is a cheap handle, so copying
+    // it through recompute/checkpoint snapshots is cheap. Saved with the recipe as a BRep string.
     TopoDS_Shape imported_solid;
+
+    // Parametric OpenSCAD feature stored on CadFeatureType::Import (UpstreamSyncMap ticket 28).
+    // `imported_solid` holds the cached evaluated B-rep fallback so older / SCAD-less builds still
+    // render the solid and CadDocument::recompute() never spawns pnp_cli on project load.
+    // Empty `scad_source` = regular rigid Import (STEP/mesh). `scad_source_path` is a display and
+    // manual-reload hint only — NEVER auto-read on project load.
+    std::string                        scad_source;
+    std::map<std::string, std::string> scad_params;
+    double                             scad_extrude_height{0.0};   // <= 0.0 means unset / 3D
+    std::string                        scad_source_path;
+    double                             scad_mesh_tolerance{0.01};
+    double                             scad_mesh_merge_angle{5.0};
+    bool is_scad() const { return type == CadFeatureType::Import && !scad_source.empty(); }
 
     // Non-destructive placement transform for imported_regions (Text/SVG),
     // applied at display + extrude time as
@@ -412,7 +425,9 @@ struct CadFeature {
                thread_major_nominal, pattern_inclusive,
                dressup_edges,
                text_string, text_font, text_height,
-               revolve_axis_entity);
+               revolve_axis_entity,
+               scad_source, scad_params, scad_extrude_height,
+               scad_source_path, scad_mesh_tolerance, scad_mesh_merge_angle);
     }
     template<class Archive>
     void load(Archive& ar) {
@@ -433,8 +448,11 @@ struct CadFeature {
            plane_base, plane_offset, plane_angle_tilt, plane_axis,
            bool_tool_body, bool_keep_tool, bool_tolerance, bool_target_face, bool_tool_face,
            cut_offset, cut_flip, cut_keep_upper, cut_keep_lower,
-           brep,
-           plane_type, plane_face_body, plane_face, plane_face2_body, plane_face2,
+           brep);
+        // Materialize imported_solid immediately after reading `brep` so older v5/v6 recipes
+        // whose length-framed feature stream ends before later appended fields still keep it.
+        imported_solid = brep_from_string(brep);
+        ar(plane_type, plane_face_body, plane_face, plane_face2_body, plane_face2,
            plane_edge_body, plane_edge, plane_edge2_body, plane_edge2, plane_u_size, plane_v_size,
            mirror_keep_original,
            axis_type, axis_p1, axis_p2, axis_body, axis_face, axis_edge, axis_plane_a, axis_plane_b,
@@ -455,8 +473,9 @@ struct CadFeature {
                thread_major_nominal, pattern_inclusive,
                dressup_edges,
                text_string, text_font, text_height,
-               revolve_axis_entity);
-        imported_solid = brep_from_string(brep);
+               revolve_axis_entity,
+               scad_source, scad_params, scad_extrude_height,
+               scad_source_path, scad_mesh_tolerance, scad_mesh_merge_angle);
     }
     // The pre-framing (v4) layout, FROZEN. A v4 recipe is one flat stream with no per-feature
     // length, so it can only be read with exactly the field list it was written with; reading it

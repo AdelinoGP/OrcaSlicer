@@ -2390,12 +2390,15 @@ TEST_CASE("a truncated feature keeps what it could read", "[CadDocument][recipe]
     // Shorten feature 1 so it ends right after coordsys_face_kind: drop coordsys_face_edges
     // (4 bytes), the two flags appended after it (thread_major_nominal, pattern_inclusive:
     // 1 byte each), the empty dressup_edges list and the two empty text strings (an 8-byte size
-    // tag each), text_height (a double) and revolve_axis_entity (an int). Rewrite its length prefix and erase the tail bytes.
+    // tag each), text_height (a double), revolve_axis_entity (an int), and the six SCAD fields
+    // (empty scad_source, empty scad_params map, empty scad_source_path = 3 size tags, plus
+    // scad_extrude_height, scad_mesh_tolerance, scad_mesh_merge_angle = 3 doubles). Rewrite its
+    // length prefix and erase the tail bytes.
     // The reader then runs out inside fa(f), throws, and keeps everything it had already
     // assigned — that is the whole point of the try/catch. (Cut on a field boundary: a field
     // cut in half is read as whatever half arrived.)
     const size_t drop = sizeof(uint32_t) + 2 * sizeof(bool) + 3 * sizeof(cereal::size_type) + sizeof(double)
-                        + sizeof(int);
+                        + sizeof(int) + 3 * sizeof(cereal::size_type) + 3 * sizeof(double);
     REQUIRE(f_len[1] > drop);
     std::string shortened = blob;
     shortened.erase(f_off[1] + 4 + f_len[1] - drop, drop);
@@ -2415,6 +2418,7 @@ TEST_CASE("a truncated feature keeps what it could read", "[CadDocument][recipe]
     REQUIRE_FALSE(loaded.features[1].pattern_inclusive);
     REQUIRE(loaded.features[1].dressup_edges.empty());
     REQUIRE_FALSE(loaded.features[1].is_text());
+    REQUIRE_FALSE(loaded.features[1].is_scad());
     REQUIRE(loaded.features[0].name == doc.features[0].name);
     REQUIRE(loaded.features[2].name == doc.features[2].name);
 }
@@ -9309,4 +9313,172 @@ TEST_CASE("A hole owns its bore", "[CadDocument][highlight]")
     for (const auto& bf : bore)
         CHECK(made_face_type(doc, bf) == GeomAbs_Cylinder);
     CHECK(doc.faces_made_by(ex).size() == 6);
+}
+
+TEST_CASE("SCAD feature persists on CadFeatureType::Import without version bump", "[CadDocument][scad][recipe]")
+{
+    static_assert(CadDocument::ORCA_CAD_RECIPE_VERSION == 6,
+                  "SCAD fields must ride on the v5/v6 length-framed layout with no version bump");
+
+    // Build a real OCCT solid via a temporary document to use as cached imported_solid.
+    CadDocument seed;
+    const int s0 = seed.add_sketch(SketchShape::Rectangle, SketchPlane::XY(), 40.0, 30.0, 0.0, "Seed");
+    seed.add_extrude(s0, 20.0, false, BooleanMode::New, "SeedBox");
+    REQUIRE(seed.recompute());
+    REQUIRE(seed.bodies.size() == 1);
+    const TopoDS_Shape cached_solid = seed.bodies[0].shape;
+    const double base_vol = solid_volume(cached_solid);
+    REQUIRE(base_vol == Approx(40.0 * 30.0 * 20.0).epsilon(1e-4));
+
+    CadDocument doc;
+    CadFeature scad;
+    scad.type                  = CadFeatureType::Import;
+    scad.name                  = "OpenSCAD1";
+    scad.mode                  = BooleanMode::New;
+    scad.imported_solid        = cached_solid;
+    scad.scad_source           = "wall = 2.4;\ncube([40, 30, 20]);\n";
+    scad.scad_params           = {{"wall", "3.2"}, {"hollow", "true"}};
+    scad.scad_extrude_height   = 4.5;
+    scad.scad_source_path      = "/nonexistent/path/box.scad";
+    scad.scad_mesh_tolerance   = 0.02;
+    scad.scad_mesh_merge_angle = 7.5;
+    REQUIRE(scad.is_scad());
+
+    doc.features.push_back(scad);
+    // Downstream Design feature operates on the cached SCAD solid.
+    doc.add_hole(6.0, 20.0, true, 0.0, 0.0, SketchPlane::XY(), "Hole1");
+    REQUIRE(doc.recompute());
+    REQUIRE(doc.bodies.size() == 1);
+    const double drilled_vol = solid_volume(doc.bodies[0].shape);
+    REQUIRE(drilled_vol < base_vol);
+
+    const std::string blob = doc.serialize_recipe();
+    REQUIRE_FALSE(blob.empty());
+
+    SECTION("full v6 round-trip preserves all SCAD fields and downstream geometry") {
+        CadDocument fresh;
+        REQUIRE(fresh.deserialize_recipe(blob));
+        REQUIRE(fresh.error.empty());
+        REQUIRE(fresh.features.size() == 2);
+        const CadFeature& rf = fresh.features[0];
+        CHECK(rf.type == CadFeatureType::Import);
+        CHECK(rf.is_scad());
+        CHECK(rf.name == "OpenSCAD1");
+        CHECK(rf.scad_source == scad.scad_source);
+        CHECK(rf.scad_params == scad.scad_params);
+        CHECK(rf.scad_extrude_height == Approx(4.5));
+        CHECK(rf.scad_source_path == "/nonexistent/path/box.scad");
+        CHECK(rf.scad_mesh_tolerance == Approx(0.02));
+        CHECK(rf.scad_mesh_merge_angle == Approx(7.5));
+        REQUIRE(fresh.bodies.size() == 1);
+        CHECK(solid_volume(fresh.bodies[0].shape) == Approx(drilled_vol).epsilon(1e-4));
+    }
+
+    SECTION("simulated older reader skips trailing SCAD bytes and keeps Import + imported_solid") {
+        // Re-read the outer framed blob using a pre-SCAD reader that stops at revolve_axis_entity.
+        std::istringstream iss(blob);
+        cereal::BinaryInputArchive ar(iss);
+        uint32_t ver = 0, count = 0;
+        ar(ver);
+        CHECK(ver == 6);
+        ar(count);
+        REQUIRE(count == 2);
+
+        uint32_t flen = 0;
+        ar(flen);
+        REQUIRE(flen > 0);
+        std::string fbuf(flen, '\0');
+        ar(cereal::binary_data(&fbuf[0], flen));
+
+        // Decode only up to `revolve_axis_entity` (pre-ticket-28 field list), leaving trailing SCAD bytes unread.
+        std::istringstream fs(fbuf);
+        cereal::BinaryInputArchive fa(fs);
+        CadFeature old_f;
+        std::string brep;
+        fa(old_f.type, old_f.name, old_f.enabled, old_f.shape, old_f.plane, old_f.width, old_f.height, old_f.radius,
+           old_f.profile, old_f.entities, old_f.constraints, old_f.entity_constraints, old_f.imported_regions,
+           old_f.import_offset, old_f.import_scale_x, old_f.import_scale_y, old_f.import_on_face, old_f.import_face_body,
+           old_f.sketch_ref, old_f.distance, old_f.symmetric, old_f.mode, old_f.extrude_end, old_f.distance2, old_f.taper_deg, old_f.flip,
+           old_f.up_to_face, old_f.extrude_src_face, old_f.up_to_point, old_f.target_body,
+           old_f.dressup_size, old_f.face_group, old_f.dressup_edge,
+           old_f.hole_diameter, old_f.hole_depth, old_f.hole_through, old_f.hole_x, old_f.hole_y,
+           old_f.thread_radius, old_f.thread_pitch, old_f.thread_height, old_f.thread_depth, old_f.thread_internal, old_f.thread_x, old_f.thread_y,
+           old_f.shell_thickness, old_f.shell_face,
+           old_f.draft_face, old_f.draft_angle,
+           old_f.revolve_angle, old_f.revolve_axis,
+           old_f.sweep_path_ref, old_f.loft_profile_refs, old_f.loft_ruled,
+           old_f.pattern_circular, old_f.pattern_count, old_f.pattern_spacing, old_f.pattern_dir, old_f.pattern_angle,
+           old_f.plane_base, old_f.plane_offset, old_f.plane_angle_tilt, old_f.plane_axis,
+           old_f.bool_tool_body, old_f.bool_keep_tool, old_f.bool_tolerance, old_f.bool_target_face, old_f.bool_tool_face,
+           old_f.cut_offset, old_f.cut_flip, old_f.cut_keep_upper, old_f.cut_keep_lower,
+           brep,
+           old_f.plane_type, old_f.plane_face_body, old_f.plane_face, old_f.plane_face2_body, old_f.plane_face2,
+           old_f.plane_edge_body, old_f.plane_edge, old_f.plane_edge2_body, old_f.plane_edge2, old_f.plane_u_size, old_f.plane_v_size,
+           old_f.mirror_keep_original,
+           old_f.axis_type, old_f.axis_p1, old_f.axis_p2, old_f.axis_body, old_f.axis_face, old_f.axis_edge, old_f.axis_plane_a, old_f.axis_plane_b,
+           old_f.coordsys_type, old_f.coordsys_point, old_f.coordsys_body, old_f.coordsys_face, old_f.coordsys_edge, old_f.coordsys_x_hint,
+           old_f.helix_radius, old_f.helix_pitch, old_f.helix_height, old_f.helix_left_handed, old_f.helix_taper_deg,
+           old_f.xf_translate, old_f.xf_axis, old_f.xf_pivot, old_f.xf_angle_deg, old_f.xf_copy,
+           old_f.thicken_face, old_f.thicken_thickness, old_f.thicken_flip,
+           old_f.cut_face_body, old_f.cut_face,
+           old_f.project_source_body, old_f.project_edges, old_f.project_face,
+           old_f.delete_faces,
+           old_f.hole_style, old_f.hole_cbore_diameter, old_f.hole_cbore_depth,
+           old_f.hole_csink_diameter, old_f.hole_csink_angle, old_f.hole_standard,
+           old_f.rib_sketch_ref, old_f.rib_entity, old_f.rib_thickness, old_f.rib_depth,
+           old_f.pattern_curve_sketch, old_f.pattern_curve_entity,
+           old_f.expr,
+           old_f.mate_kind, old_f.mate_cs_a, old_f.mate_cs_b, old_f.mate_offset, old_f.mate_angle, old_f.mate_flip,
+           old_f.coordsys_face_kind, old_f.coordsys_face_edges,
+           old_f.thread_major_nominal, old_f.pattern_inclusive,
+           old_f.dressup_edges,
+           old_f.text_string, old_f.text_font, old_f.text_height,
+           old_f.revolve_axis_entity);
+        old_f.imported_solid = brep_from_string(brep);
+
+        // Older reader sees trailing bytes still remaining in `fs`, ignores them, and keeps the cached solid.
+        CHECK(fs.tellg() < std::streamoff(fbuf.size()));
+        CHECK(old_f.type == CadFeatureType::Import);
+        CHECK_FALSE(old_f.is_scad());
+        REQUIRE_FALSE(old_f.imported_solid.IsNull());
+        CHECK(solid_volume(old_f.imported_solid) == Approx(base_vol).epsilon(1e-4));
+
+        // Second feature frame is still aligned on the outer stream.
+        uint32_t flen2 = 0;
+        ar(flen2);
+        REQUIRE(flen2 > 0);
+        std::string fbuf2(flen2, '\0');
+        ar(cereal::binary_data(&fbuf2[0], flen2));
+        CadFeature hole_f;
+        std::istringstream fs2(fbuf2);
+        cereal::BinaryInputArchive fa2(fs2);
+        fa2(hole_f);
+        CHECK(hole_f.type == CadFeatureType::Hole);
+    }
+
+    SECTION("deserialize_recipe never executes SCAD or reads scad_source_path") {
+        // Hostile / invalid SCAD source and nonexistent disk path must NOT break deserialization:
+        // recompute() replays the cached imported_solid without invoking any external tool or file I/O.
+        CadDocument hostile;
+        CadFeature hf;
+        hf.type             = CadFeatureType::Import;
+        hf.name             = "HostileSCAD";
+        hf.mode             = BooleanMode::New;
+        hf.imported_solid   = cached_solid;
+        hf.scad_source      = "include </etc/passwd>;\n$$$ INVALID SYNTAX (((\n";
+        hf.scad_source_path = "Z:/definitely/missing/secret.scad";
+        hostile.features.push_back(hf);
+        REQUIRE(hostile.recompute());
+
+        const std::string hblob = hostile.serialize_recipe();
+        CadDocument loaded;
+        REQUIRE(loaded.deserialize_recipe(hblob));
+        REQUIRE(loaded.error.empty());
+        REQUIRE(loaded.features.size() == 1);
+        CHECK(loaded.features[0].is_scad());
+        CHECK(loaded.features[0].scad_source == hf.scad_source);
+        CHECK(loaded.features[0].scad_source_path == hf.scad_source_path);
+        REQUIRE(loaded.bodies.size() == 1);
+        CHECK(solid_volume(loaded.bodies[0].shape) == Approx(base_vol).epsilon(1e-4));
+    }
 }

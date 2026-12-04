@@ -54,6 +54,7 @@ class ScalableButton;
 namespace Slic3r { namespace GUI {
 
 class DesignTextDialog;
+class DesignScadDialog;
 class DesignRowList;
 
 class DesignCanvas;
@@ -228,6 +229,9 @@ private:
     void on_import_svg();
     void on_import_step();   // STEP -> editable B-rep body (keeps the OCCT solid, not a mesh)
     void on_import_mesh();   // STL/OBJ -> B-rep body via GeometryEngine::mesh_to_brep
+    void on_open_scad();     // OpenSCAD... -> parametric SCAD feature on CadFeatureType::Import
+    void open_scad_dialog(int feat);
+    void scad_dialog_done(bool accepted);
     bool place_on_face();    // Prepare's Place on Face (F): lay the selected body face on the bed
     void add_imported_sketch(const std::vector<std::vector<std::vector<Vec2d>>>& regions,
                              const wxString& base_name);
@@ -471,6 +475,10 @@ private:
     SketchPlane       m_text_plane;
     Vec2d             m_text_offset{0, 0};
     int               m_text_face_body{-1};
+    // Modeless OpenSCAD Editor / Customizer dialog (UpstreamSyncMap ticket 28).
+    DesignScadDialog* m_scad_dlg{nullptr};
+    int               m_scad_feat{-1};
+    bool              m_scad_editing{false};
     // Move-body gizmo runs through the unified action bar too: Confirm keeps the placement,
     // Cancel reverts to the pose captured when the move started.
     int         m_move_body{-1};
