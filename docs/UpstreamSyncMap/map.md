@@ -264,6 +264,7 @@ The docs are honest about behaviour changes, not just fixes:
 | 30 | [Project page abort (`0xc0000409`) on `.3mf` files containing `Auxiliaries/`](tickets/30-project-page-auxiliaries-abort.md) | — | fork-local bug |
 | 31 | [xmake build-harness fixes — Windows default target and `resources/` refresh](tickets/31-xmake-default-target-and-resources-refresh.md) | — | fork-local build |
 | 32 | [`AppConfig::load` Windows abort on `.conf` ending at `}` with no trailing line](tickets/32-appconfig-load-trailing-brace-abort.md) | — | fork-local bug |
+| 33 | [Key press before the 3D view initializes crashes](tickets/33-gizmo-shortcut-before-init-crash.md) | — | fork-local bug (ticket 22 port) |
 
 Order is the decided one: security → profiles → crashes → features.
 
@@ -552,6 +553,11 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   `files_in_subdirectories` helper; 7/7 suites green, and ticket 02's accessory-open click-through
   gap is closed. The loop is also in upstream head, so it was not a fork-local defect.
 
+- [xmake build-harness fixes](tickets/31-xmake-default-target-and-resources-refresh.md): bare
+  `xmake` builds the app again (the root-scope `set_default` is removed), and the build tree's
+  `resources/` is a junction, or a copy mirrored on every build. xmake's recursive remove follows
+  that link into the source tree; see `AGENTS.md`. 7/7 suites and `xmake package` green.
+
 ## Out of scope (graduated to fork-local tickets)
 
 The pre-existing fork-local defects below are not upstream picks, so they were kept out of the
@@ -563,9 +569,13 @@ upstream-sync PRs; each now has its own follow-up ticket:
 - Two build-harness defects found by [ticket 13](tickets/13-devicecore.md#verification): bare
   `xmake -j2` is a no-op on Windows (`set_default("OrcaSlicer_app_gui")` at `xmake.lua:62`
   selects nothing), and `after_build` (`xmake.lua:932-942`) skips refreshing `resources/` once
-  present. Tracked in [ticket 31](tickets/31-xmake-default-target-and-resources-refresh.md).
+  present. Fixed by [ticket 31](tickets/31-xmake-default-target-and-resources-refresh.md).
 - `AppConfig::load` on Windows aborts with "invalid string position" when the conf ends at `}`
   with no trailing line (`substr(last_pos+2)` at `src/libslic3r/AppConfig.cpp:744,769`). Found by
   [ticket 15](tickets/15-devicecore-follow-ups.md#gaps) while hand-editing a fixture; dates from
   the BambuStudio import and is unchanged at upstream head. Tracked in
   [ticket 32](tickets/32-appconfig-load-trailing-brace-abort.md).
+- A key press before the 3D view first initializes crashes in `open_gizmo_by_shortcut`: the
+  [ticket 22](tickets/22-assignable-shortcuts.md) hand port dropped upstream's `m_gizmos.empty()`
+  guard. Seen during ticket 31's launch check. Tracked in
+  [ticket 33](tickets/33-gizmo-shortcut-before-init-crash.md).
