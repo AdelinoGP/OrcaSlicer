@@ -6,6 +6,7 @@
 
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <boost/nowide/fstream.hpp>
 
 using namespace Slic3r;
 
@@ -206,3 +207,69 @@ TEST_CASE("BBL credential clearing removes legacy fallback without changing fore
     REQUIRE(config.get("access_code", saved.dev_id).empty());
     REQUIRE(config.get("user_access_code", saved.dev_id).empty());
 }
+
+namespace {
+
+void write_file_bytes(const std::string& path, const std::string& bytes)
+{
+    boost::nowide::ofstream out(path, std::ios::out | std::ios::trunc | std::ios::binary);
+    out << bytes;
+}
+
+} // namespace
+
+TEST_CASE("A config without a checksum line loads", "[AppConfig][Regression]")
+{
+    ScopedDataDir data_dir("no-checksum");
+    AppConfig config;
+    const std::string trailer = GENERATE("", "\n", "\r\n");
+    write_file_bytes(config.config_path(), R"({"app":{"probe":"kept"}})" + trailer);
+
+    std::string error;
+    REQUIRE_NOTHROW(error = config.load());
+    CHECK(error.empty());
+    CHECK(config.get("probe") == "kept");
+}
+
+TEST_CASE("A config without a closing brace is reported as corrupt", "[AppConfig][Regression]")
+{
+    ScopedDataDir data_dir("no-brace");
+    AppConfig config;
+    const std::string contents = GENERATE("", "{", "not a config");
+    write_file_bytes(config.config_path(), contents);
+
+    std::string error;
+    REQUIRE_NOTHROW(error = config.load());
+    CHECK_FALSE(error.empty());
+}
+
+#ifdef _WIN32
+TEST_CASE("A backup without a checksum line is rejected", "[AppConfig][Regression]")
+{
+    ScopedDataDir data_dir("bad-backup");
+    AppConfig config;
+    const std::string backup_path = config.config_path() + ".bak";
+    const std::string backup      = GENERATE("", "not a config", R"({"app":{"probe":"kept"}})");
+    write_file_bytes(config.config_path(), "");
+    write_file_bytes(backup_path, backup);
+
+    std::string error;
+    REQUIRE_NOTHROW(error = config.load());
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(boost::filesystem::exists(backup_path));
+}
+
+TEST_CASE("A corrupt config is restored from a backup with a valid checksum", "[AppConfig][Regression]")
+{
+    ScopedDataDir data_dir("good-backup");
+    save_main_thread_id();
+    AppConfig config;
+    config.set("probe", std::string("kept"));
+    config.save();
+    write_file_bytes(config.config_path(), GENERATE("", "{"));
+
+    AppConfig reloaded;
+    REQUIRE(reloaded.load().empty());
+    CHECK(reloaded.get("probe") == "kept");
+}
+#endif

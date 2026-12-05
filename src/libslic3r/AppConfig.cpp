@@ -715,6 +715,19 @@ static bool verify_config_file_checksum(boost::nowide::ifstream &ifs)
     }
     return false;
 }
+
+// Splits a JSON config file into the JSON text, up to its last '}', and the checksum line that follows it.
+// Either part is empty when the file lacks it.
+static std::pair<std::string, std::string> split_config_file(std::istream &input)
+{
+    std::stringstream input_stream;
+    input_stream << input.rdbuf();
+    const std::string total     = input_stream.str();
+    const size_t      last_pos  = total.find_last_of('}');
+    const size_t      json_size = last_pos == std::string::npos ? 0 : last_pos + 1;
+    // The checksum line starts after the newline which follows the closing brace.
+    return { total.substr(0, json_size), total.substr(std::min(json_size + 1, total.size())) };
+}
 #endif
 
 
@@ -735,13 +748,7 @@ std::string AppConfig::load()
         ifs.open(AppConfig::loading_path());
 
 #ifdef WIN32
-        std::stringstream input_stream;
-        input_stream << ifs.rdbuf();
-        std::string total_string = input_stream.str();
-        size_t last_pos = total_string.find_last_of('}');
-        std::string left_string = total_string.substr(0, last_pos+1);
-        //skip the "\n"
-        std::string right_string = total_string.substr(last_pos+2);
+        const auto [left_string, right_string] = split_config_file(ifs);
 
         std::string md5_str = appconfig_md5_hash_line({left_string.data()});
         // Verify the checksum of the config file without taking just for debugging purpose.
@@ -761,12 +768,7 @@ std::string AppConfig::load()
         if (boost::filesystem::exists(backup_path)) {
             // Compute checksum of the configuration backup file and try to load configuration from it when the checksum is correct.
             boost::nowide::ifstream backup_ifs(backup_path);
-            std::stringstream back_input_stream;
-            back_input_stream << backup_ifs.rdbuf();
-            std::string back_total_string = back_input_stream.str();
-            size_t back_last_pos = back_total_string.find_last_of('}');
-            std::string back_left_string = back_total_string.substr(0, back_last_pos+1);
-            std::string back_right_string = back_total_string.substr(back_last_pos+2);
+            const auto [back_left_string, back_right_string] = split_config_file(backup_ifs);
 
             std::string back_md5_str = appconfig_md5_hash_line({back_left_string.data()});
             // Verify the checksum of the config file without taking just for debugging purpose.
