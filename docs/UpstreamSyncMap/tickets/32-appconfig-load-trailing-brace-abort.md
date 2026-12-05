@@ -1,8 +1,8 @@
 ---
 title: AppConfig::load Windows abort on .conf ending at '}' with no trailing line
-status: open
+status: closed
 type: implementation
-assignee: ""
+assignee: "claude-code"
 blocked-by: []
 ---
 
@@ -65,3 +65,32 @@ std::string right_string = total_string.substr(last_pos+2);
 Both primary and backup load paths in `AppConfig::load` handle missing trailing lines / missing
 `}` without throwing `std::out_of_range`, Catch2 tests and GUI smoke check pass, and the fix is
 committed on `pnp/main`.
+
+## Answer
+
+**Correction.** A `.conf` ending at `}\n` (LF, or CRLF read in text mode) never threw: `last_pos + 2`
+then equals the file size. The throwing inputs were a `}` with nothing after it and an empty file,
+in either the `.conf` or the `.bak`.
+
+**Fix.** `e2f9fc7d00`: both load paths use one `split_config_file` helper, which yields empty parts
+instead of throwing. A brace-less file now fails JSON parsing and goes to backup recovery. A `.bak`
+without a valid checksum is still rejected and removed, as before.
+
+### Verification
+
+Windows x64, build tree, scratch `--datadir`.
+
+- Before the fix, 4 of the new test cases failed with `invalid string position`; after it,
+  `[AppConfig]` passes (129 assertions, 12 cases).
+- `xmake build -j2 OrcaSlicer_app_gui` green; `xmake test` 7/7.
+- GUI, `.conf` ending at `}`: the previously packaged build exited with code 1 and logged
+  `invalid string position`. The fixed build logged the missing-checksum info line and opened the
+  main window and Setup Wizard:
+  [startup-no-trailing-newline.png](../assets/32/startup-no-trailing-newline.png).
+- Relaunch on the `.conf` that run saved (with its checksum line): no checksum message, and the app
+  was still running when stopped after 25 s.
+
+### Gaps
+
+- `.bak` recovery was exercised by tests only, not in the GUI.
+- The non-Windows load path is unchanged and unbuilt.

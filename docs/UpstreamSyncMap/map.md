@@ -562,6 +562,10 @@ plan for `d7534d7fb9`, and the fact that profiles are a pure upstream snapshot.
   found during ticket 31's launch check; fixed by picking upstream `a28c9c3a82` (`b6de2fca5e`),
   a guard the survey had not picked up. Reproduced before and survived after; 7/7 suites green.
 
+- [`AppConfig::load` abort on a conf ending at `}`](tickets/32-appconfig-load-trailing-brace-abort.md):
+  fixed in `e2f9fc7d00` with one split helper for the `.conf` and `.bak` paths; an empty file
+  aborted too, `}` plus a newline never did. 7/7 suites green; reproduced before and starts after.
+
 ## Out of scope (graduated to fork-local tickets)
 
 The pre-existing fork-local defects below are not upstream picks, so they were kept out of the
@@ -577,5 +581,5 @@ upstream-sync PRs; each now has its own follow-up ticket:
 - `AppConfig::load` on Windows aborts with "invalid string position" when the conf ends at `}`
   with no trailing line (`substr(last_pos+2)` at `src/libslic3r/AppConfig.cpp:744,769`). Found by
   [ticket 15](tickets/15-devicecore-follow-ups.md#gaps) while hand-editing a fixture; dates from
-  the BambuStudio import and is unchanged at upstream head. Tracked in
+  the BambuStudio import and is unchanged at upstream head. Fixed by
   [ticket 32](tickets/32-appconfig-load-trailing-brace-abort.md).
