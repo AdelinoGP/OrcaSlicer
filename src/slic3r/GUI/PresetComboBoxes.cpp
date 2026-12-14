@@ -51,6 +51,8 @@
 // A workaround for a set of issues related to text fitting into gtk widgets:
 #if defined(__WXGTK20__) || defined(__WXGTK3__)
     #include <glib-2.0/glib-object.h>
+    #include <pango-1.0/pango/pango-features.h>
+    #include <pango-1.0/pango/pango-version-macros.h>
     #include <pango-1.0/pango/pango-layout.h>
     #include <gtk/gtk.h>
 #endif

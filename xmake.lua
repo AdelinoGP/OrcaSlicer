@@ -529,6 +529,9 @@ target("mdns")
     set_kind("static")
     add_files("deps_src/mdns/mdns.c", "deps_src/mdns/cxmdns.cpp")
     add_sysincludedirs("deps_src/mdns", {public = true})
+    if is_plat("linux") then
+        add_defines("_DEFAULT_SOURCE")
+    end
     if is_plat("windows") then
         add_syslinks("Iphlpapi", "Ws2_32", {public = true})
     end
@@ -593,6 +596,7 @@ target("libslic3r_cgal")
     add_includedirs("$(builddir)/config")
     add_sysincludedirs("deps_src", "deps_src/libigl", "deps_src/mcut/include")
     add_defines("USE_TBB", "TBB_USE_CAPTURED_EXCEPTION=0", "NOMINMAX")
+    add_deps("mcut")
     add_rules("pnp.conan")
     -- same package surface as libslic3r: its headers (EmbossShape, Point, ...)
     -- pull cereal etc. transitively
@@ -658,8 +662,11 @@ target("libslic3r")
     add_defines("USE_TBB", "TBB_USE_CAPTURED_EXCEPTION=0", {public = true})
     add_defines("SLIC3R_VERSION_IS_FORK", "PNP_FORK")
 
-    -- vendored static deps (public include dirs propagate from each target)
-    add_deps("admesh", "clipper", "Clipper2", "glu-libtess", "mcut",
+    -- vendored static deps (public include dirs propagate from each target);
+    -- mcut is linked via libslic3r_cgal only (mirrors upstream
+    -- target_link_libraries(libslic3r_cgal PRIVATE ... mcut ...)) so GNU ld
+    -- sees the archive after its only consumer
+    add_deps("admesh", "clipper", "Clipper2", "glu-libtess",
         "miniz", "qoi", "semver", "libslic3r_cgal")
     if has_config("slic3r_cad") then
         add_deps("slvs")
@@ -697,9 +704,12 @@ target("libslic3r_gui")
     add_files(
         "src/slic3r/GUI/**.cpp",
         "src/slic3r/Config/**.cpp",
-        "src/slic3r/Utils/**.cpp",
-        "src/dev-utils/BaseException.cpp",
-        "src/dev-utils/StackWalker.cpp")
+        "src/slic3r/Utils/**.cpp")
+    -- Windows-only crash handling (Win32 API; gated WIN32 upstream in
+    -- src/slic3r/CMakeLists.txt)
+    if is_plat("windows") then
+        add_files("src/dev-utils/BaseException.cpp", "src/dev-utils/StackWalker.cpp")
+    end
     -- Dead upstream code: in the tree but in no CMakeLists. GLGizmoFaceDetector
     -- and GLGizmoText are explicitly commented out in src/slic3r/CMakeLists.txt
     -- (lines 141, 179); the other three appear nowhere.
@@ -739,18 +749,73 @@ target("libslic3r_gui")
     elseif is_plat("linux") then
         -- upstream src/slic3r/CMakeLists.txt `if (UNIX AND NOT APPLE)`:
         -- gstbambusrc.c + pkg_check_modules(GSTREAMER REQUIRED gstreamer-1.0)
+        remove_files("src/slic3r/GUI/dark_mode.cpp")
         add_files("src/slic3r/GUI/Printer/gstbambusrc.c")
         on_load(function (target)
             import("lib.detect.find_package")
+            import("core.project.config")
+            -- The pkg-config probes return the full transitive link list,
+            -- which duplicates libs the conan graph already provides (gtk-3,
+            -- gdk-3, gio-2.0, glib-2.0, ...). xmake's link dedup keeps the
+            -- LAST occurrence, so those duplicates would move into this later
+            -- group while their conan dependencies (libmount, libepoxy, ...)
+            -- stay early — GNU ld then fails on the static archives. Filter
+            -- the probe links down to system-only libs (gstreamer, webkit).
+            local key = (config.plat() or os.host()) .. "_" .. (config.arch() or os.arch())
+                .. "_" .. (config.mode() or "release")
+            local deps_file = path.join(config.builddir(), "conan", key, "pnp_deps.lua")
+            local conan_links = {}
+            local graph = os.isfile(deps_file) and io.load(deps_file)
+            if graph then
+                for _, pkg in pairs(graph) do
+                    for _, lib in ipairs(pkg.links or {}) do
+                        conan_links[lib] = true
+                    end
+                end
+            end
+            local function add_probe(pkg)
+                if not pkg then
+                    return
+                end
+                local links = {}
+                for _, lib in ipairs(pkg.links or {}) do
+                    if not conan_links[lib] then
+                        table.insert(links, lib)
+                    end
+                end
+                target:add("includedirs", pkg.includedirs, {public = true})
+                target:add("links", links, {public = true})
+                if pkg.syslinks then
+                    target:add("syslinks", pkg.syslinks, {public = true})
+                end
+            end
             local gst = find_package("gstreamer-1.0", {mode = "pkgconfig"})
             if gst then
-                target:add("includedirs", gst.includedirs, {public = true})
-                target:add("links", gst.links, {public = true})
-                if gst.syslinks then
-                    target:add("syslinks", gst.syslinks, {public = true})
-                end
+                add_probe(gst)
             else
                 raise("gstreamer-1.0 not found via pkg-config; install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev")
+            end
+            -- upstream: pkg_check_modules(GST_BASE REQUIRED gstreamer-base-1.0)
+            -- (gstbambusrc.c uses gst_push_src_get_type from gstbase)
+            local gst_base = find_package("gstreamer-base-1.0", {mode = "pkgconfig"})
+            if gst_base then
+                add_probe(gst_base)
+            else
+                raise("gstreamer-base-1.0 not found via pkg-config; install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev")
+            end
+            -- wxWidgets' mediactrl backend: find_package(GSTREAMER 1.0
+            -- COMPONENTS video) in its build/cmake/modules/FindGSTREAMER.cmake
+            local gst_video = find_package("gstreamer-video-1.0", {mode = "pkgconfig"})
+            if gst_video then
+                add_probe(gst_video)
+            else
+                raise("gstreamer-video-1.0 not found via pkg-config; install libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev")
+            end
+            local webkit = find_package("webkit2gtk-4.1", {mode = "pkgconfig"})
+            if webkit then
+                add_probe(webkit)
+            else
+                raise("webkit2gtk-4.1 not found via pkg-config; install libwebkit2gtk-4.1-dev")
             end
         end)
     end
@@ -1401,4 +1466,3 @@ target("pnp_runtime_tests")
     add_includedirs("src", "src/slic3r/GUI", "deps_src")
     add_tests("default")
 target_end()
-

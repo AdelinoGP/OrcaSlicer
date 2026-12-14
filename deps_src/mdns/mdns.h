@@ -25,8 +25,15 @@
 #include <Ws2tcpip.h>
 #define strncasecmp _strnicmp
 #else
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #include <unistd.h>
+#include <netdb.h>
+#include <net/if.h>
 #include <sys/socket.h>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #endif
 

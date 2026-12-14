@@ -1561,6 +1561,7 @@ void OrcaCloudServiceAgent::persist_user_secret(const std::string& secret)
         }
     } else {
         // Use wxSecretStore only
+#if wxUSE_SECRETSTORE
         wxSecretStore store = wxSecretStore::GetDefault();
         if (store.IsOk()) {
             wxSecretValue secret_value(wxString::FromUTF8(secret.c_str()));
@@ -1572,6 +1573,9 @@ void OrcaCloudServiceAgent::persist_user_secret(const std::string& secret)
         } else {
             BOOST_LOG_TRIVIAL(warning) << "OrcaCloudServiceAgent: System Keychain not available";
         }
+#else
+        BOOST_LOG_TRIVIAL(warning) << "OrcaCloudServiceAgent: System Keychain not available (wxUSE_SECRETSTORE=0); enable \"encrypted token file\" storage";
+#endif
     }
 
     (void) stored;
@@ -1624,6 +1628,7 @@ bool OrcaCloudServiceAgent::load_user_secret(std::string& out_secret)
             }
         }
     } else {
+#if wxUSE_SECRETSTORE
         wxSecretStore store = wxSecretStore::GetDefault();
         if (store.IsOk()) {
             wxString username;
@@ -1635,6 +1640,7 @@ bool OrcaCloudServiceAgent::load_user_secret(std::string& out_secret)
                 }
             }
         }
+#endif
     }
 
     return false;
@@ -1642,10 +1648,12 @@ bool OrcaCloudServiceAgent::load_user_secret(std::string& out_secret)
 
 void OrcaCloudServiceAgent::clear_user_secret()
 {
+#if wxUSE_SECRETSTORE
     wxSecretStore store = wxSecretStore::GetDefault();
     if (store.IsOk()) {
         store.Delete(SECRET_STORE_SERVICE);
     }
+#endif
 
     compute_fallback_path();
     if (!secret_fallback_path.empty() && wxFileExists(wxString::FromUTF8(secret_fallback_path.c_str()))) {

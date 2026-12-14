@@ -266,6 +266,10 @@ class wxWidgetsConan(ConanFile):
             deps.set_property("gtk", "cmake_file_name", "GTK3")
             deps.set_property("xkbcommon", "cmake_file_name", "XKBCommon")
             deps.set_property("xkbcommon", "cmake_additional_variables_prefixes", ["XKBCOMMON",])
+        if self.options.jpeg == "libjpeg-turbo":
+            # wxWidgets finds JPEG through the conventional CMake target.
+            deps.set_property("libjpeg-turbo", "cmake_file_name", "JPEG")
+            deps.set_property("libjpeg-turbo", "cmake_target_name", "JPEG::JPEG")
         if self.options.get_safe("secretstore"):
             deps.set_property("libsecret", "cmake_file_name", "LIBSECRET")
         if self.options.webview and self._webview_needs_libsoup:
