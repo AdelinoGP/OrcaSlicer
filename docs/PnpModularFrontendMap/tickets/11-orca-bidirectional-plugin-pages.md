@@ -1,8 +1,8 @@
 ---
 title: Bidirectional schema-validated config patches from sandboxed plugin pages
-status: open
+status: closed
 type: grilling
-assignee:
+assignee: gemini-helium + user (HITL grilling)
 blocked-by: [02, 04, 09]
 ---
 
@@ -22,3 +22,8 @@ Grounded by [Orca PnP gap, live-reload, override, and libvgcode audit](02-orca-p
   - Support opening `[[pages]]` cleanly from both the Module/Plugin Manager and relevant module settings sections.
 
 Deliverable: Versioned JS bridge contract spec + `PnpPluginPageDialog` implementation in `Orca(pnp_gui)` + automated tests verifying schema validation, ownership guard, CSP preservation, and dirty/undo state on patch application.
+
+## Resolution (HITL Grilling, 2026-12-26)
+
+1. **Ownership-tiered config patches**: Patches touching keys owned by the plugin's own module are schema-validated (type, bounds, enum values) and applied directly; patches touching cross-module or host keys require an explicit user confirmation modal showing the exact key diff before applying. Accepted patches flow through Orca's normal preset mutation path so dirty indicators, undo/redo, and active tabs update immediately.
+2. **Versioned `window.pnpPlugin` v1 + isolated WebView2 origins**: Define the versioned `window.pnpPlugin` v1 JS bridge (`pageData`, `getConfig(keys?)`, `proposeConfigPatch(patch)`, `onConfigChanged(cb)`) shared verbatim between `wxWebView` (Orca) and sandboxed `<iframe>` (`pnp-web`), with per-plugin isolated WebView2 virtual host origins (`https://<plugin-id>.pnp-plugin.local/`), strict CSP, off-origin navigation veto, and live `.pnp-audit.json` SHA-256 verification.

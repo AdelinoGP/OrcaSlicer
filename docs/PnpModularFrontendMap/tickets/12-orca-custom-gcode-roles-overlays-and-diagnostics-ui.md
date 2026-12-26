@@ -1,8 +1,8 @@
 ---
 title: Orca dynamic custom G-code roles, 3D overlays, visual-debug, and slicer-report UI
-status: open
+status: closed
 type: grilling
-assignee:
+assignee: gemini-helium + user (HITL grilling)
 blocked-by: [02, 06]
 ---
 
@@ -20,3 +20,8 @@ Grounded by [Orca PnP gap, live-reload, override, and libvgcode audit](02-orca-p
   - Add clean GUI affordances in `Orca(pnp_gui)` to inspect PnP slice diagnostics, open/view the generated self-contained HTML `slicer-report` (via `wxWebView` or system browser), run `pnp_cli module diagnose` with structured feedback, and invoke/display `visual-debug` views (e.g., filled areas, diagnostic overlays, preparation geometry) for the current plate/layer.
 
 Deliverable: Commits in `Orca(pnp_gui)` + Catch2 tests covering dynamic custom-role parsing, `libvgcode` role table/visibility/color handling, overlay mesh building, and diagnostics/report invocation.
+
+## Resolution (HITL Grilling, 2026-12-26)
+
+1. **Dynamic custom extrusion roles (`20..254`)**: Replace fixed 20-entry `std::array` role tables across `GCodeProcessor`, `libvgcode`, and `GCodeViewer` with dynamic custom-role slots (`0..19` built-in unchanged; `20..254` dynamically populated from `;TYPE:Custom:<id>` + header role table / `preview-ir`), automatically surfacing legend entries, default RGB colors, and visibility toggles in `GCodeViewer`.
+2. **Reuse existing GL overlay & `wxWebView` seams**: Render `visual-debug` and generalized module 3D overlays through the `PnpSupportPreviewDoc` + GL overlay pipeline (with a layer/bucket toggle panel), and display self-contained HTML `slicer-report` + `pnp_cli module diagnose` inside a sandboxed `wxWebView` dialog (with an "Open in System Browser" button).

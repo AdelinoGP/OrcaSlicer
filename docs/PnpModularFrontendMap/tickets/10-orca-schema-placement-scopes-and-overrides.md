@@ -1,8 +1,8 @@
 ---
 title: Orca schema-driven placement, scopes, object-modifier overrides, and SchemaBridgeMap cleanup
-status: open
+status: closed
 type: grilling
-assignee:
+assignee: gemini-helium + user (HITL grilling)
 blocked-by: [02, 04, 06, 09]
 ---
 
@@ -25,3 +25,10 @@ Grounded by [Orca PnP gap, live-reload, override, and libvgcode audit](02-orca-p
   - Fix the inverted `pnp_config_keys_sealed()` degraded-branch bug at `Tab.cpp:3275`, and surface surviving orphan preserved keys with per-store purge on the **live** page (closing `SchemaBridgeMap` ticket 12's open question).
 
 Deliverable: Commits in `Orca(pnp_gui)` + targeted Catch2 tests (including `[live-schema]` gate updates) covering multi-scope tabs, schema placement, per-object/modifier/layer PnP overrides, claim-derived dropdowns, and live-page orphan purge.
+
+## Resolution (HITL Grilling, 2026-12-26)
+
+1. **Hybrid schema-driven placement**: Honor `ui_placement.tab` by placing a labeled `<Module Name>` optgroup at the bottom of matching native Orca tabs (`quality`, `strength`, `speed`, `support`, `multimaterial`, `others`, `filament`, `printer`) with zero fork edits per new module; fall back to the dedicated `PnP Modules` page on the matching scope tab (`TabPrint`/`TabFilament`/`TabPrinter`) when unspecified.
+2. **Full Object / Modifier / Layer-Range overrides**: Relax static `PrintObjectConfig`/`PrintRegionConfig` key filters in `TabPrintObject`, `TabPrintPart`, `TabPrintLayer`, and `SettingsFactory` to admit registered dynamic PnP keys matching `overridable_per_object` / `overridable_per_region` / `overridable_per_layer`, and translate/schema-guard `model_settings.config` and `layer_config_ranges.xml` in `PnpModelExport`.
+3. **Complete retirement of `SchemaBridgeMap` tables**: Delete `PATTERN_ROWS`, `UNDECLARED_LIVE_KEYS`, and `pnp_host_injected_skip_keys` completely — derive pattern/holder support and yellow unsupported tints dynamically from the backend `claims[]` catalog (fixing `internal_solid_infill_pattern` automatically) and honor `internal: true` + `value_labels` + `visible_if` from `config-schema` `1.5.0`.
+4. **Live-page orphan purge**: Render an expandable "Preserved Unknown Keys" section at the bottom of the live `PnP Modules` page (hidden when empty) with per-store (`Print`/`Filament`/`Printer`/`Object`) Purge buttons.
