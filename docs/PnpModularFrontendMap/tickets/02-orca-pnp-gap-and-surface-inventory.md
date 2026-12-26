@@ -1,10 +1,17 @@
 ---
 title: Orca PnP gap, live-reload, override, and libvgcode audit
-status: open
+status: closed
 type: research
-assignee:
+assignee: gemini-helium
 blocked-by: []
 ---
+
+## Resolution
+
+Completed 2026-12-25. Full C++ touchpoint and invariant audit written to [assets/02-orca-pnp-gap-and-surface-inventory.md](../assets/02-orca-pnp-gap-and-surface-inventory.md):
+- Documented `Tab.cpp:3275` inverted degraded-branch bug, `TIER_A_KEYS`/`PATTERN_ROWS`/`internal_solid_infill_pattern` yellow-tint bug, and `PnpPluginManager.cpp` stage allowlist (all 17 stages already allowed) + limited TOML parser.
+- Established append-only UI-thread invariant for `print_config_def`/`s_pnp_enum_maps` and surfaced `Preset::printer_options()` function-local static cache blocker.
+- Mapped `TabFilament`/`TabPrinter` + `TabPrintObject`/`Part`/`Layer` + `SettingsFactory` + `PnpModelExport` gaps, `PnpBackend::run_probe()` / `PnpSupportPreview` missing plugin dirs, `PnpPluginPageDialog` read-only bridge, and every fixed 20-entry `ExtrusionRole` / `libvgcode` array.
 
 ## Question
 

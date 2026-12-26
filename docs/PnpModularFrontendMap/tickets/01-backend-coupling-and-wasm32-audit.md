@@ -1,10 +1,17 @@
 ---
 title: Backend coupling, schema metadata, and wasm32 blocker audit
-status: open
+status: closed
 type: research
-assignee:
+assignee: gemini-helium
 blocked-by: []
 ---
+
+## Resolution
+
+Completed 2026-12-25. Full symbol-grounded audit written to [assets/01-backend-coupling-and-wasm32-audit.md](../assets/01-backend-coupling-and-wasm32-audit.md):
+- Classified Orca coupling across all 16 crates (`slicer-gcode` holds almost all Orca GUI compat quirks; `slicer-model-io` holds shared format importers).
+- Audited all 25 module manifests & host channels (`support_type`, `support_family`, `infill_shift_step` are now declared on disk; mapped every dropped catalog/schema field and hardcoded claim resolution site).
+- Mapped `wasm32` + `wasm-bindgen-rayon` blockers (22/36 `slicer-wasm-host` files already `wasmtime`-free; `slicer-helpers` C++ FFI pulled by `slicer-gcode` for 2 pure-Rust helpers; `slicer-model-io` `&Path`-only; `slicer-scad` OS thread; nightly toolchain needed for atomics/`build-std`).
 
 ## Question
 

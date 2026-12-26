@@ -1,10 +1,17 @@
 ---
 title: Profile, preset inheritance, and 3MF config ecosystem survey
-status: open
+status: closed
 type: research
-assignee:
+assignee: gemini-helium
 blocked-by: []
 ---
+
+## Resolution
+
+Completed 2026-12-25. Full profile, preset inheritance, and 3MF config survey written to [assets/03-pnp-profile-and-preset-ecosystem.md](../assets/03-pnp-profile-and-preset-ecosystem.md):
+- Mapped Orca's 14,886-JSON catalog, `inherits` flattening, `OrcaFilamentLibrary` cross-bundle resolution, and the 5 static variant/extruder arrays (including `variant_2` 2× stride).
+- Traced 3MF sidecars, 1-based/0-based seams, `pnp_unknown_config` gaps (`layer_config_ranges.xml` & `model_settings.config`), and `slicer-model-io` `&Path`-only + closed allowlist blockers.
+- Audited PnP `ResolvedConfig` scope/vector-scope gaps (`SCOPE_PRINT` hardcoding, `RegistryEntry` dropping `scope`, `nozzle_temperature_range_high` mis-scoped) and proposed a 16-profile (<35 KB) `pnp-web` starter corpus.
 
 ## Question
 
