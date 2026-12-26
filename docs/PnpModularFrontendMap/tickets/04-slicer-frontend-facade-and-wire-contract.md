@@ -1,8 +1,8 @@
 ---
 title: Transport-agnostic slicer-frontend facade and wire contract
-status: open
+status: closed
 type: grilling
-assignee:
+assignee: gemini-helium + user (HITL grilling)
 blocked-by: [01]
 ---
 
@@ -18,3 +18,10 @@ Grounded by [Backend coupling, schema metadata, and wasm32 blocker audit](01-bac
 - **Wire versioning & `pnp_cli` transport**: Define the `slicer-frontend` wire version and wire `pnp_cli` as a thin **Transport Adapter** over `slicer-frontend` while preserving existing `1.x` `pnp_cli` subcommands for backward compatibility during cutover.
 
 Deliverable: `slicer-frontend` crate implemented and wired under `pnp_cli` in `pinch_n_print_cli`, with contract unit tests pinning schema/catalog serialization and additive `1.x` compatibility.
+
+## Resolution (HITL Grilling, 2026-12-25)
+
+1. **In-memory core + `native` feature**: `slicer-frontend` core operates purely on in-memory bytes (`&[u8]` models), typed JSON Request/Response structs, `FnMut(FrontendEvent)` sink, and `AtomicBool` cancel token — zero `std::fs` or `std::process` in core. An optional `native` feature adds filesystem/plugin-dir convenience wrappers for `pnp_cli`.
+2. **Dual versioning (additive `1.5.0` + RPC `1.0.0`)**: Bump `pnp_cli module config-schema` additively to `"1.5.0"` (keeping `schema[]` + `host[]` + `capabilities` backward-compatible for `Orca(pnp_gui)`, adding `modules[]` full catalog + optional field metadata), AND introduce a versioned `slicer-frontend` JSON RPC envelope `"1.0.0"` shared by `pnp_cli` and `pnp-wasm`.
+3. **Audit 01 cleanup included**: Deduplicate `support_type` (remove shadowing between `HOST_RUNTIME_KEYS` and typed `ResolvedConfig`), add `internal: bool` on schema fields (marking `slice_has_paint`), wire all 24 integrated-module features in `slicer-runtime` (including `raft-default` in workspace members), and parse/validate `ratio_over` & `required` cleanly in manifest parsing.
+4. **Typed `ui_placement` + declarative `visible_if`**: Ship typed `ui_placement` (`tab`, optional `section`/`group`, `order`) AND structured declarative `visible_if` JSON predicates (`eq`/`ne`/`in`/`truthy` + `all`/`any`, unknown predicates safely defaulting to visible).
