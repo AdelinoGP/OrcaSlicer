@@ -87,3 +87,48 @@ TEST_CASE("preserved-key rows render ticket 03's carrier fragments", "[pnp][conf
         }
     }
 }
+
+TEST_CASE("four-store preserved rows and per-store purge drive the live page", "[pnp][config_keys][preserved][ticket10]")
+{
+    const ConfigBase::t_unknown_config_values print    = carrier({{"print_key", "\"1\""}});
+    const ConfigBase::t_unknown_config_values filament = carrier({{"filament_key", "\"2\""}});
+    const ConfigBase::t_unknown_config_values printer  = carrier({{"printer_key", "\"3\""}});
+    const ConfigBase::t_unknown_config_values object   = carrier({{"object_key", "\"4\""}, {"print_key", "5"}});
+
+    const auto rows = PnpConfigKeys::pnp_preserved_key_rows_for_stores(print, filament, printer, object);
+    REQUIRE(rows.size() == 5);
+
+    // Sorted by key; on ties the store order is Print, Filament, Printer, Object.
+    CHECK(rows[0].key == "filament_key");
+    CHECK(rows[0].source == PnpPreservedSource::FilamentPreset);
+    CHECK(std::string(PnpConfigKeys::pnp_preserved_store_label(rows[0].source)) == "Filament");
+    CHECK(rows[1].key == "object_key");
+    CHECK(rows[1].source == PnpPreservedSource::Project);
+    CHECK(std::string(PnpConfigKeys::pnp_preserved_store_label(rows[1].source)) == "Object");
+    CHECK(rows[2].key == "print_key");
+    CHECK(rows[2].source == PnpPreservedSource::PrintPreset);
+    CHECK(rows[3].key == "print_key");
+    CHECK(rows[3].source == PnpPreservedSource::Project);
+    CHECK(rows[4].key == "printer_key");
+    CHECK(rows[4].source == PnpPreservedSource::PrinterPreset);
+
+    // Purge one store at a time; other stores survive untouched.
+    ConfigBase::t_unknown_config_values p = print, f = filament, r = printer, o = object;
+    CHECK(PnpConfigKeys::pnp_preserved_purge_store(PnpPreservedSource::FilamentPreset, p, f, r, o) == 1);
+    CHECK(f.empty());
+    CHECK(p.count("print_key") == 1);
+    CHECK(r.count("printer_key") == 1);
+    CHECK(o.count("object_key") == 1);
+
+    CHECK(PnpConfigKeys::pnp_preserved_purge_store(PnpPreservedSource::PrinterPreset, p, f, r, o) == 1);
+    CHECK(r.empty());
+    CHECK(p.count("print_key") == 1);
+
+    CHECK(PnpConfigKeys::pnp_preserved_purge_store(PnpPreservedSource::PrintPreset, p, f, r, o) == 1);
+    CHECK(p.empty());
+    CHECK(o.count("object_key") == 1);
+
+    CHECK(PnpConfigKeys::pnp_preserved_purge_store(PnpPreservedSource::Project, p, f, r, o) == 2);
+    CHECK(o.empty());
+    CHECK(PnpConfigKeys::pnp_preserved_key_rows_for_stores(p, f, r, o).empty());
+}

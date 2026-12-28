@@ -65,7 +65,7 @@ nlohmann::json synthetic_schema()
              "values": [], "display": "Broken", "group": "Wave Overhangs"},
             {"key": "slice_has_paint", "type": "bool", "default": "false",
              "display": "Slice contains painted regions (host-injected)", "group": "Quality",
-             "scope": "print"},
+             "scope": "print", "internal": true},
             {"key": "wave_overhang_future_type", "type": "quaternion", "default": "0",
              "display": "From a newer backend", "group": "Wave Overhangs"},
             {"key": "support_threshold_angle", "type": "float", "default": "30",
@@ -444,18 +444,22 @@ TEST_CASE("the generated page layout derives from the registered defs", "[pnp][c
     const Registration &reg = registered_once();
     REQUIRE(pnp_config_keys_sealed());
 
-    const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpConfigKeys::pnp_host_injected_skip_keys());
+    const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpPresetScope::Print);
 
-    SECTION("every print-scoped non-skipped registered key renders exactly once") {
+    SECTION("every print-scoped non-internal registered key renders exactly once") {
         // Scope to the synthetic schema's keys: ticket 09 makes the registry
         // append-only for the whole process, so later live-registration tests
         // in this binary may have appended additional keys.
-        const std::vector<std::string> &skip = PnpConfigKeys::pnp_host_injected_skip_keys();
         size_t synthetic_print = 0;
         for (const PnpConfigKeyDef &d : reg.defs) {
             if (d.scope != PnpPresetScope::Print)
                 continue;
-            if (std::find(skip.begin(), skip.end(), d.key) != skip.end()) {
+            if (d.internal || pnp_key_is_internal(d.key)) {
+                for (const PnpPageGroup &g : groups)
+                    CHECK(std::find(g.keys.begin(), g.keys.end(), d.key) == g.keys.end());
+                continue;
+            }
+            if (pnp_key_native_tab(d.key) != PnpNativeTab::None) {
                 for (const PnpPageGroup &g : groups)
                     CHECK(std::find(g.keys.begin(), g.keys.end(), d.key) == g.keys.end());
                 continue;
@@ -470,21 +474,20 @@ TEST_CASE("the generated page layout derives from the registered defs", "[pnp][c
         }
         CHECK(synthetic_print > 0);
 
-        // Skipped keys are registered (the translator still sends them) but
-        // never rendered; non-print-scoped keys are registered but live in
-        // another preset's config, so they render on no page here either
-        // (ticket 12 crash: reloading a printer-scoped key against the print
-        // preset's config reads a nullptr option).
+        // Internal keys are registered (the translator still sends them) but
+        // never rendered. Non-print-scoped keys live in other presets'
+        // configs, so they render on their own scope tab's page, never here.
         size_t non_print = 0;
         for (const PnpConfigKeyDef &d : reg.defs)
             non_print += d.scope != PnpPresetScope::Print ? 1 : 0;
         CHECK(non_print > 0); // thumbnail_path (printer) + fill_authored_coloring (filament)
 
-        // Every rendered group key is an active, print-scoped registered key.
+        // Every rendered group key is an active, non-internal, print-scoped.
         for (const PnpPageGroup &g : groups)
             for (const std::string &key : g.keys) {
                 CHECK(pnp_registered_config_key(key));
                 CHECK(pnp_config_key_is_active(key));
+                CHECK_FALSE(pnp_key_is_internal(key));
                 CHECK(pnp_registered_key_scope(key) == PnpPresetScope::Print);
             }
     }
@@ -511,21 +514,23 @@ TEST_CASE("the generated page layout derives from the registered defs", "[pnp][c
                 CHECK(groups[i - 1].category < groups[i].category);
     }
 
-    SECTION("non-print-scoped keys never reach the Process tab's page") {
-        // thumbnail_path (printer) and fill_authored_coloring (filament) are
-        // registered — preset round-trip and translation carry them — but their
-        // values live in other presets' configs. Rendering them on the Process
-        // tab made reload_config dereference a nullptr option (the ticket 12
-        // crash the user hit opening the PNP Backend tab).
-        auto page_has = [&groups](const std::string& key) {
-            for (const PnpPageGroup& g : groups)
+    SECTION("multi-scope keys render on their matching scope tab's page, not Print") {
+        auto page_has = [](const std::vector<PnpPageGroup>& gs, const std::string& key) {
+            for (const PnpPageGroup& g : gs)
                 if (std::find(g.keys.begin(), g.keys.end(), key) != g.keys.end())
                     return true;
             return false;
         };
-        CHECK_FALSE(page_has("thumbnail_path"));
-        CHECK_FALSE(page_has("fill_authored_coloring"));
+        CHECK_FALSE(page_has(groups, "thumbnail_path"));
+        CHECK_FALSE(page_has(groups, "fill_authored_coloring"));
         CHECK(pnp_registered_key_scope("thumbnail_path") == PnpPresetScope::Printer);
+
+        const std::vector<PnpPageGroup> printer_groups = pnp_page_groups(PnpPresetScope::Printer);
+        const std::vector<PnpPageGroup> filament_groups = pnp_page_groups(PnpPresetScope::Filament);
+        CHECK(page_has(printer_groups, "thumbnail_path"));
+        CHECK(page_has(filament_groups, "fill_authored_coloring"));
+        CHECK_FALSE(page_has(groups, "thumbnail_path"));
+        CHECK_FALSE(page_has(groups, "fill_authored_coloring"));
     }
 
     SECTION("an empty category collapses into one group, not a bare-key bucket") {
@@ -542,14 +547,14 @@ TEST_CASE("the generated page layout derives from the registered defs", "[pnp][c
                 CHECK(std::find(g.keys.begin(), g.keys.end(), "nonplanar_shell_count") != g.keys.end());
     }
 
-    SECTION("the host-injected skip list drops the key from the page entirely") {
-        // slice_has_paint is host-injected (classic-perimeters.toml): its def
-        // exists and the translator sends the value, but no user control.
+    SECTION("schema internal:true drops the key from the page entirely") {
+        // slice_has_paint is host-injected (classic-perimeters.toml) and marked
+        // internal on the wire: its def exists and the translator sends the
+        // value, but no user control is rendered.
         CHECK(print_config_def.has("slice_has_paint"));
+        CHECK(pnp_key_is_internal("slice_has_paint"));
         for (const PnpPageGroup& g : groups)
             CHECK(std::find(g.keys.begin(), g.keys.end(), "slice_has_paint") == g.keys.end());
-        CHECK(std::find(PnpConfigKeys::pnp_host_injected_skip_keys().begin(), PnpConfigKeys::pnp_host_injected_skip_keys().end(),
-                        "slice_has_paint") != PnpConfigKeys::pnp_host_injected_skip_keys().end());
     }
 
     SECTION("a group named like an Orca page stays on the PNP page, flagged") {
@@ -795,7 +800,7 @@ TEST_CASE("live backend: the derived page accounts for every registered key", "[
     REQUIRE(pnp_config_keys_sealed());
     REQUIRE(registered > 0);
 
-    const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpConfigKeys::pnp_host_injected_skip_keys());
+    const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpPresetScope::Print);
 
     size_t rendered = 0;
     for (const PnpPageGroup& g : groups)
@@ -807,21 +812,25 @@ TEST_CASE("live backend: the derived page accounts for every registered key", "[
             WARN("      " << k);
     }
 
-    // Every registered key either renders or is named by the skip list; none
+    // Every rendered key is active, non-internal, and fallback-placed; none
     // falls out silently. (The registry may hold fewer keys than the wire has
     // unique ones: identity rows are Orca's, and curated-table targets keep
     // their existing route and get no generated control.)
-    CHECK(rendered + PnpConfigKeys::pnp_host_injected_skip_keys().size() <= registered);
+    CHECK(rendered <= registered);
     CHECK(rendered > 0);
+    for (const PnpPageGroup& g : groups)
+        for (const std::string& k : g.keys) {
+            CHECK(pnp_config_key_is_active(k));
+            CHECK_FALSE(pnp_key_is_internal(k));
+            CHECK(pnp_key_native_tab(k) == PnpNativeTab::None);
+        }
 
     // Group ordering holds against real-world group counts too.
     for (size_t i = 1; i < groups.size(); ++i)
         CHECK(groups[i].keys.size() <= groups[i - 1].keys.size());
 
-    // The one declared host-injected key is the skip list's only member, and
-    // the live backend still declares it (classic-perimeters.toml). A second
-    // name here is new drift the skip list must grow for.
-    REQUIRE(PnpConfigKeys::pnp_host_injected_skip_keys().size() == 1);
+    // The one declared host-injected key must arrive as internal:true on the
+    // live wire; no frontend skip list exists any more.
     bool declared = false;
     if (doc.contains("schema") && doc["schema"].is_array())
         for (const auto& m : doc["schema"])
@@ -834,6 +843,8 @@ TEST_CASE("live backend: the derived page accounts for every registered key", "[
             if (f.value("key", "") == "slice_has_paint")
                 declared = true;
     WARN("slice_has_paint declared by live backend: " << declared);
+    if (declared)
+        CHECK(pnp_key_is_internal("slice_has_paint"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,4 +1091,262 @@ TEST_CASE("preset carrier migration restores user values losslessly across disab
     CHECK(restore_sync.added == 0);
     CHECK(pnp_config_key_is_active("wave_overhang_line_spacing"));
     CHECK(pnp_config_key_is_active("live_carrier_amount"));
+}
+
+// ---------------------------------------------------------------------------
+// PnpModularFrontendMap ticket 10: schema placement, value labels, internal,
+// visible_if, override granularity, multi-scope pages.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("parse_schema carries ticket 10 schema metadata onto key defs", "[pnp][config_keys][ticket10]")
+{
+    const nlohmann::json doc = nlohmann::json::parse(R"JSON({
+      "schema_version": "1.6.0",
+      "schema": [
+        {"module": "com.example.meta-module", "fields": [
+          {"key": "meta_placed", "type": "float", "default": "1", "display": "Placed",
+           "group": "Meta Group", "scope": "print",
+           "ui_placement": {"tab": "Quality", "section": "S", "group": "G", "order": 7}},
+          {"key": "meta_internal", "type": "bool", "default": "false",
+           "display": "Host flag", "group": "Meta", "scope": "print", "internal": true},
+          {"key": "meta_enum", "type": "enum", "default": "a", "values": ["a", "b"],
+           "display": "Meta enum", "group": "Meta", "scope": "print",
+           "value_labels": {"a": "Alpha label", "b": "Beta label"}},
+          {"key": "meta_visible", "type": "int", "default": "0", "display": "Visible",
+           "group": "Meta", "scope": "print",
+           "visible_if": {"all": [{"key": "meta_enum", "eq": "b"},
+                                  {"key": "enable_support", "truthy": true}]}},
+          {"key": "meta_obj", "type": "float", "default": "0", "display": "Obj",
+           "group": "Meta", "scope": "print",
+           "overridable_per_object": true, "overridable_per_region": false,
+           "overridable_per_layer": true},
+          {"key": "meta_denied", "type": "float", "default": "0", "display": "Denied",
+           "group": "Meta", "scope": "print", "denied_scopes": ["object", "layer_range"]},
+          {"key": "meta_region_derived", "type": "float", "default": "0", "display": "Region",
+           "group": "Meta", "scope": "print", "denied_scopes": ["layer_range"]}
+        ]}
+      ],
+      "host": [
+        {"key": "meta_filament", "type": "float", "default": "0", "scope": "filament",
+         "ui_placement": {"tab": "filament", "order": 2}},
+        {"key": "meta_printer", "type": "float", "default": "0", "scope": "printer",
+         "ui_placement": {"tab": "printer", "order": 3}}
+      ]
+    })JSON");
+
+    const auto defs = PnpConfigKeys::parse_schema(doc, [](const std::string&) { return false; });
+    const auto get = [&defs](const std::string& key) -> const PnpConfigKeyDef* {
+        for (const auto& d : defs)
+            if (d.key == key)
+                return &d;
+        return nullptr;
+    };
+
+    const PnpConfigKeyDef* placed = get("meta_placed");
+    REQUIRE(placed != nullptr);
+    CHECK(placed->module == "com.example.meta-module");
+    CHECK(placed->module_label == "com.example.meta-module"); // no modules[] -> id fallback
+    CHECK(placed->ui_placement.present);
+    CHECK(placed->ui_placement.tab == "Quality");
+    CHECK(placed->ui_placement.section == "S");
+    CHECK(placed->ui_placement.group == "G");
+    CHECK(placed->ui_placement.order == 7);
+
+    const PnpConfigKeyDef* internal = get("meta_internal");
+    REQUIRE(internal != nullptr);
+    CHECK(internal->internal);
+
+    const PnpConfigKeyDef* en = get("meta_enum");
+    REQUIRE(en != nullptr);
+    CHECK(en->value_labels.at("a") == "Alpha label");
+    CHECK(en->value_labels.at("b") == "Beta label");
+
+    const PnpConfigKeyDef* vis = get("meta_visible");
+    REQUIRE(vis != nullptr);
+    CHECK(vis->has_visible_if);
+    CHECK(vis->visible_if_json.find("enable_support") != std::string::npos);
+
+    const PnpConfigKeyDef* obj = get("meta_obj");
+    REQUIRE(obj != nullptr);
+    CHECK(obj->overridable_per_object);
+    CHECK_FALSE(obj->overridable_per_region);
+    CHECK(obj->overridable_per_layer);
+
+    const PnpConfigKeyDef* denied = get("meta_denied");
+    REQUIRE(denied != nullptr);
+    CHECK_FALSE(denied->overridable_per_object);
+    CHECK_FALSE(denied->overridable_per_region);
+    CHECK_FALSE(denied->overridable_per_layer);
+
+    const PnpConfigKeyDef* region = get("meta_region_derived");
+    REQUIRE(region != nullptr);
+    CHECK(region->overridable_per_object);
+    CHECK(region->overridable_per_region);
+    CHECK_FALSE(region->overridable_per_layer);
+
+    const PnpConfigKeyDef* filament = get("meta_filament");
+    REQUIRE(filament != nullptr);
+    CHECK(filament->scope == PnpPresetScope::Filament);
+    CHECK(filament->ui_placement.tab == "filament");
+    const PnpConfigKeyDef* printer = get("meta_printer");
+    REQUIRE(printer != nullptr);
+    CHECK(printer->scope == PnpPresetScope::Printer);
+}
+
+TEST_CASE("schema placement, labels, visible_if and overrides behave live", "[pnp][config_keys][ticket10][live_registry]")
+{
+    const Registration& reg = registered_once();
+    REQUIRE(pnp_config_keys_sealed());
+
+    PnpConfigKeyDef placed_quality  = make_live_def("t10_placed_quality", coFloat, "1.0");
+    placed_quality.category = "Module Quality";
+    placed_quality.module = "com.example.quality-module";
+    placed_quality.ui_placement = {true, "quality", "", "", 5};
+
+    PnpConfigKeyDef placed_quality_late = make_live_def("t10_placed_quality_late", coFloat, "1.0");
+    placed_quality_late.category = "Module Quality";
+    placed_quality_late.module = "com.example.quality-module";
+    placed_quality_late.ui_placement = {true, "Quality", "", "", 1};
+
+    PnpConfigKeyDef bad_tab = make_live_def("t10_bad_tab", coFloat, "1.0");
+    bad_tab.ui_placement = {true, "No Such Tab", "", "", 0};
+
+    PnpConfigKeyDef scope_mismatch = make_live_def("t10_scope_mismatch", coFloat, "1.0");
+    scope_mismatch.ui_placement = {true, "filament", "", "", 0}; // print key on filament tab -> fallback
+
+    PnpConfigKeyDef internal = make_live_def("t10_internal", coString, "x");
+    internal.internal = true;
+
+    PnpConfigKeyDef enum_def = make_live_def("t10_labeled_enum", coEnum, "a", PnpPresetScope::Print, {"a", "b"});
+    enum_def.value_labels = {{"a", "Human A"}, {"b", "Human B"}};
+
+    PnpConfigKeyDef driver = make_live_def("t10_driver", coString, "off");
+    driver.category = "Conditional";
+
+    PnpConfigKeyDef conditional = make_live_def("t10_conditional", coFloat, "0");
+    conditional.category = "Conditional";
+    conditional.has_visible_if = true;
+    conditional.visible_if_json = R"({"all":[{"key":"t10_driver","eq":"on"},{"key":"enable_support","truthy":true}]})";
+
+    PnpConfigKeyDef obj_key = make_live_def("t10_obj_only", coFloat, "0");
+    obj_key.overridable_per_object = true;
+    PnpConfigKeyDef region_key = make_live_def("t10_region_only", coFloat, "0");
+    region_key.overridable_per_region = true;
+    PnpConfigKeyDef layer_key = make_live_def("t10_layer_only", coFloat, "0");
+    layer_key.overridable_per_layer = true;
+    PnpConfigKeyDef internal_override = make_live_def("t10_internal_override", coFloat, "0");
+    internal_override.internal = true;
+    internal_override.overridable_per_object = internal_override.overridable_per_region =
+        internal_override.overridable_per_layer = true;
+
+    PnpConfigKeyDef filament_key = make_live_def("t10_filament_key", coFloat, "0", PnpPresetScope::Filament);
+    filament_key.category = "Filament Module";
+    PnpConfigKeyDef printer_placed = make_live_def("t10_printer_placed", coFloat, "0", PnpPresetScope::Printer);
+    printer_placed.category = "Printer Module";
+    printer_placed.ui_placement = {true, "printer", "", "", 0};
+
+    std::vector<PnpConfigKeyDef> defs = reg.defs;
+    for (PnpConfigKeyDef* d : {&placed_quality, &placed_quality_late, &bad_tab, &scope_mismatch,
+                               &internal, &enum_def, &driver, &conditional, &obj_key, &region_key,
+                               &layer_key, &internal_override, &filament_key, &printer_placed})
+        defs.push_back(*d);
+
+    const PnpConfigKeySyncResult sync = pnp_sync_config_keys(defs);
+    CHECK(sync.added + sync.activated_keys.size() == 14);
+
+    SECTION("ui_placement.tab places keys on matching native tabs with ordered groups") {
+        const auto quality = pnp_placed_groups(PnpPresetScope::Print, PnpNativeTab::Quality);
+        REQUIRE(quality.size() == 1);
+        CHECK(quality[0].category == "Module Quality");
+        REQUIRE(quality[0].keys.size() == 2);
+        CHECK(quality[0].keys[0] == "t10_placed_quality_late"); // order 1 before order 5
+        CHECK(quality[0].keys[1] == "t10_placed_quality");
+        CHECK(pnp_key_native_tab("t10_placed_quality") == PnpNativeTab::Quality);
+
+        // Unknown tab / wrong-scope tab fall back to the scope's PnP Modules page.
+        CHECK(pnp_key_native_tab("t10_bad_tab") == PnpNativeTab::None);
+        CHECK(pnp_key_native_tab("t10_scope_mismatch") == PnpNativeTab::None);
+        auto print_groups = pnp_page_groups(PnpPresetScope::Print);
+        auto has_key = [](const std::vector<PnpPageGroup>& gs, const std::string& key) {
+            for (const auto& g : gs)
+                if (std::find(g.keys.begin(), g.keys.end(), key) != g.keys.end())
+                    return true;
+            return false;
+        };
+        CHECK(has_key(print_groups, "t10_bad_tab"));
+        CHECK(has_key(print_groups, "t10_scope_mismatch"));
+        CHECK_FALSE(has_key(print_groups, "t10_placed_quality"));
+
+        // Scope routing: filament key on filament page; printer placement on printer tab.
+        CHECK(has_key(pnp_page_groups(PnpPresetScope::Filament), "t10_filament_key"));
+        CHECK(pnp_key_native_tab("t10_printer_placed") == PnpNativeTab::Printer);
+        const auto printer_placed = pnp_placed_groups(PnpPresetScope::Printer, PnpNativeTab::Printer);
+        REQUIRE(printer_placed.size() == 1);
+        CHECK(printer_placed[0].keys == std::vector<std::string>{"t10_printer_placed"});
+    }
+
+    SECTION("internal keys never render anywhere") {
+        CHECK(pnp_key_is_internal("t10_internal"));
+        CHECK(pnp_key_native_tab("t10_internal") == PnpNativeTab::None);
+        for (auto scope : {PnpPresetScope::Print, PnpPresetScope::Filament, PnpPresetScope::Printer})
+            for (const auto& g : pnp_page_groups(scope))
+                CHECK(std::find(g.keys.begin(), g.keys.end(), "t10_internal") == g.keys.end());
+    }
+
+    SECTION("value_labels become Orca enum_labels while wire values stay identifiers") {
+        const ConfigOptionDef* d = print_config_def.get("t10_labeled_enum");
+        REQUIRE(d != nullptr);
+        CHECK(d->enum_values == std::vector<std::string>{"a", "b"});
+        CHECK(d->enum_labels == std::vector<std::string>{"Human A", "Human B"});
+    }
+
+    SECTION("visible_if evaluates against live config values and unknown predicates stay visible") {
+        DynamicPrintConfig cfg;
+        ConfigSubstitutionContext ctx(ForwardCompatibilitySubstitutionRule::Disable);
+        cfg.set_deserialize("t10_driver", "on", ctx);
+        cfg.set_deserialize("enable_support", "1", ctx);
+        CHECK(pnp_key_visible_in_config("t10_conditional", cfg));
+
+        cfg.set_deserialize("t10_driver", "off", ctx);
+        CHECK_FALSE(pnp_key_visible_in_config("t10_conditional", cfg));
+
+        cfg.set_deserialize("t10_driver", "on", ctx);
+        cfg.set_deserialize("enable_support", "0", ctx);
+        CHECK_FALSE(pnp_key_visible_in_config("t10_conditional", cfg));
+
+        CHECK(pnp_key_visible_in_config("t10_placed_quality", cfg)); // no predicate
+    }
+
+    SECTION("override granularity derive from metadata and gate dynamic override keys") {
+        CHECK(pnp_key_overridable("t10_obj_only", PnpOverrideScope::Object));
+        CHECK_FALSE(pnp_key_overridable("t10_obj_only", PnpOverrideScope::Region));
+        CHECK_FALSE(pnp_key_overridable("t10_obj_only", PnpOverrideScope::Layer));
+
+        CHECK(pnp_key_overridable("t10_region_only", PnpOverrideScope::Region));
+        CHECK_FALSE(pnp_key_overridable("t10_region_only", PnpOverrideScope::Object));
+        CHECK(pnp_key_overridable("t10_layer_only", PnpOverrideScope::Layer));
+        CHECK_FALSE(pnp_key_overridable("t10_layer_only", PnpOverrideScope::Region));
+
+        // Internal keys are never offered for override.
+        CHECK_FALSE(pnp_key_overridable("t10_internal_override", PnpOverrideScope::Object));
+        CHECK_FALSE(pnp_key_overridable("t10_internal_override", PnpOverrideScope::Region));
+        CHECK_FALSE(pnp_key_overridable("t10_internal_override", PnpOverrideScope::Layer));
+
+        const auto obj_keys = pnp_overridable_keys(true, false, false);
+        const auto reg_keys = pnp_overridable_keys(false, true, false);
+        const auto lay_keys = pnp_overridable_keys(false, false, true);
+        CHECK(std::find(obj_keys.begin(), obj_keys.end(), "t10_obj_only") != obj_keys.end());
+        CHECK(std::find(obj_keys.begin(), obj_keys.end(), "t10_region_only") == obj_keys.end());
+        CHECK(std::find(reg_keys.begin(), reg_keys.end(), "t10_region_only") != reg_keys.end());
+        CHECK(std::find(lay_keys.begin(), lay_keys.end(), "t10_layer_only") != lay_keys.end());
+        CHECK(std::find(obj_keys.begin(), obj_keys.end(), "t10_internal_override") == obj_keys.end());
+        CHECK(std::find(obj_keys.begin(), obj_keys.end(), "t10_placed_quality") == obj_keys.end());
+    }
+
+    // Restore synthetic schema keys for other test cases (ticket 10 keys deactivate).
+    const PnpConfigKeySyncResult restore = pnp_sync_config_keys(reg.defs);
+    CHECK(restore.added == 0);
+    CHECK(pnp_config_key_is_active("wave_overhang_line_spacing"));
+    CHECK_FALSE(pnp_config_key_is_active("t10_obj_only"));
+    CHECK_FALSE(pnp_key_overridable("t10_obj_only", PnpOverrideScope::Object));
 }

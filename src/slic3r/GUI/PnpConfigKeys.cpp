@@ -47,15 +47,70 @@ PnpPresetScope parse_scope(const std::string& scope)
 // backend REJECTS a config carrying both spellings (deterministic resolution
 // over a HashMap source), so an alias must never be registered or sent: the
 // canonical key carries the value. The wire cannot express the relationship
-// (the manifest documents it in a comment only), so the fork keeps the table,
-// like UNDECLARED_LIVE_KEYS.
+// (the manifest documents it in a comment only), so the fork keeps this small
+// alias table until the backend declares aliases on the wire.
 const std::pair<const char*, const char*> PNP_LEGACY_ALIASES[] = {
     {"first_layer_line_width", "initial_layer_line_width"},
     {"support_overhang_angle",  "support_threshold_angle"},
 };
 
+bool json_bool_field(const nlohmann::json& obj, const char* field, bool& out)
+{
+    auto it = obj.find(field);
+    if (it == obj.end() || ! it->is_boolean())
+        return false;
+    out = it->get<bool>();
+    return true;
+}
+
+// Resolve override granularity the same way the backend's FieldMetadata does:
+// explicit booleans win; otherwise derive from `denied_scopes` when the field
+// carries that array; absent metadata stays non-overridable (safe for older
+// wire versions that predate override metadata).
+void parse_override_metadata(const nlohmann::json& field, PnpConfigKeyDef& out)
+{
+    const bool has_obj = json_bool_field(field, "overridable_per_object", out.overridable_per_object);
+    const bool has_reg = json_bool_field(field, "overridable_per_region", out.overridable_per_region);
+    const bool has_lay = json_bool_field(field, "overridable_per_layer", out.overridable_per_layer);
+    if (has_obj && has_reg && has_lay)
+        return;
+
+    const auto denied_it = field.find("denied_scopes");
+    if (denied_it == field.end() || ! denied_it->is_array())
+        return;
+    std::set<std::string> denied;
+    for (const auto& v : *denied_it)
+        if (v.is_string())
+            denied.insert(v.get<std::string>());
+    const bool denies_object = denied.count("object") != 0;
+    const bool denies_layer  = denied.count("layer_range") != 0;
+    if (! has_obj)
+        out.overridable_per_object = ! denies_object;
+    if (! has_reg)
+        out.overridable_per_region = ! denies_object;
+    if (! has_lay)
+        out.overridable_per_layer = ! denies_object && ! denies_layer;
+}
+
+void parse_ui_placement(const nlohmann::json& field, PnpConfigKeyDef& out)
+{
+    const auto it = field.find("ui_placement");
+    if (it == field.end() || ! it->is_object())
+        return;
+    const std::string tab = json_string(*it, "tab");
+    if (tab.empty())
+        return;
+    out.ui_placement.present = true;
+    out.ui_placement.tab     = tab;
+    out.ui_placement.section = json_string(*it, "section");
+    out.ui_placement.group   = json_string(*it, "group");
+    if (auto order = it->find("order"); order != it->end() && order->is_number_integer())
+        out.ui_placement.order = order->get<int>();
+}
+
 // Build one def from a schema field object. `field` must carry at least "key".
-bool field_to_def(const nlohmann::json& field, PnpConfigKeyDef& out, std::string& reason)
+bool field_to_def(const nlohmann::json& field, const std::string& module_name,
+                  const std::string& module_label, PnpConfigKeyDef& out, std::string& reason)
 {
     out.key = json_string(field, "key");
     if (out.key.empty()) {
@@ -80,6 +135,8 @@ bool field_to_def(const nlohmann::json& field, PnpConfigKeyDef& out, std::string
     out.category      = json_string(field, "group");
     out.tooltip       = json_string(field, "description");
     out.sidetext      = json_string(field, "unit");
+    out.module        = module_name;
+    out.module_label  = module_label.empty() ? module_name : module_label;
 
     out.has_min = json_number(field, "min", out.min);
     out.has_max = json_number(field, "max", out.max);
@@ -89,6 +146,16 @@ bool field_to_def(const nlohmann::json& field, PnpConfigKeyDef& out, std::string
     // pnp's own unwrap_or(false) at the declaration site.
     if (auto adv = field.find("advanced"); adv != field.end() && adv->is_boolean())
         out.advanced = adv->get<bool>();
+
+    // Ticket 10 metadata: internal flag, override granularity, value labels,
+    // ui_placement and visible_if predicate.
+    json_bool_field(field, "internal", out.internal);
+    parse_override_metadata(field, out);
+    parse_ui_placement(field, out);
+    if (const auto vi = field.find("visible_if"); vi != field.end() && ! vi->is_null()) {
+        out.visible_if_json = vi->dump();
+        out.has_visible_if   = true;
+    }
 
     if (out.type == coEnum) {
         auto values = field.find("values");
@@ -102,6 +169,10 @@ bool field_to_def(const nlohmann::json& field, PnpConfigKeyDef& out, std::string
             reason = "enum declares no values";
             return false;
         }
+        if (const auto labels = field.find("value_labels"); labels != field.end() && labels->is_object())
+            for (auto it = labels->begin(); it != labels->end(); ++ it)
+                if (it.value().is_string())
+                    out.value_labels[it.key()] = it.value().get<std::string>();
     }
     return true;
 }
@@ -132,8 +203,22 @@ std::vector<PnpConfigKeyDef> parse_schema(const nlohmann::json&                 
     if (! schema_doc.is_object())
         return out;
 
+    // Module catalog display names for the placed `<Module Name>` optgroup
+    // (wire 1.5.0+/1.6.0 `modules[]`); absent on older documents, where the
+    // module id is the label.
+    std::map<std::string, std::string> module_labels;
+    if (auto modules = schema_doc.find("modules"); modules != schema_doc.end() && modules->is_array()) {
+        for (const auto& m : *modules) {
+            const std::string id = json_string(m, "id");
+            if (id.empty())
+                continue;
+            const std::string display = json_string(m, "display_name");
+            module_labels[id] = display.empty() ? id : display;
+        }
+    }
+
     std::set<std::string> seen;
-    auto consider = [&](const nlohmann::json& field) {
+    auto consider = [&](const nlohmann::json& field, const std::string& module_name) {
         PnpConfigKeyDef def;
         std::string     reason;
         if (! field.is_object())
@@ -147,7 +232,9 @@ std::vector<PnpConfigKeyDef> parse_schema(const nlohmann::json&                 
                 skipped->push_back({key, "already routed by name identity or the curated table"});
             return;
         }
-        if (! field_to_def(field, def, reason)) {
+        const auto label_it = module_labels.find(module_name);
+        const std::string module_label = label_it != module_labels.end() ? label_it->second : module_name;
+        if (! field_to_def(field, module_name, module_label, def, reason)) {
             if (skipped)
                 skipped->push_back({key, reason});
             return;
@@ -158,10 +245,11 @@ std::vector<PnpConfigKeyDef> parse_schema(const nlohmann::json&                 
     auto schema = schema_doc.find("schema");
     if (schema != schema_doc.end() && schema->is_array())
         for (const auto& module : *schema) {
+            const std::string module_name = json_string(module, "module");
             auto fields = module.find("fields");
             if (fields != module.end() && fields->is_array())
                 for (const auto& field : *fields)
-                    consider(field);
+                    consider(field, module_name);
         }
 
     // Host keys (wire 1.1.0+). Absent from older backends, in which case the
@@ -169,7 +257,7 @@ std::vector<PnpConfigKeyDef> parse_schema(const nlohmann::json&                 
     auto host = schema_doc.find("host");
     if (host != schema_doc.end() && host->is_array())
         for (const auto& field : *host)
-            consider(field);
+            consider(field, "host");
 
     // Drop legacy aliases whose canonical key is declared — by this schema or
     // by Orca itself. The backend rejects both spellings in one config, and
@@ -193,12 +281,6 @@ std::vector<PnpConfigKeyDef> parse_schema(const nlohmann::json&                 
     }), out.end());
 
     return out;
-}
-
-const std::vector<std::string>& pnp_host_injected_skip_keys()
-{
-    static const std::vector<std::string> keys = {"slice_has_paint"};
-    return keys;
 }
 
 PnpConfigKeySyncResult sync_from_schema_document(const nlohmann::json& doc)
@@ -235,6 +317,7 @@ PnpConfigKeySyncResult sync_from_schema_document(const nlohmann::json& doc)
         return print_config_def.has(key) || curated_targets.count(key) > 0;
     };
 
+    PnpConfigTranslator::set_pnp_claim_catalog(PnpConfigTranslator::pnp_claim_catalog_from_schema(doc));
     return pnp_sync_config_keys(parse_schema(doc, already_bound));
 }
 
@@ -272,49 +355,93 @@ size_t register_from_schema(const std::string& schema_json)
         return print_config_def.has(key) || curated_targets.count(key) > 0;
     };
 
+    PnpConfigTranslator::set_pnp_claim_catalog(PnpConfigTranslator::pnp_claim_catalog_from_schema(doc));
     return pnp_register_config_keys(parse_schema(doc, already_bound));
+}
+
+namespace {
+
+std::string render_carrier_fragment(const std::string& fragment)
+{
+    nlohmann::json parsed = nlohmann::json::parse(fragment, nullptr, false);
+    if (parsed.is_discarded() || parsed.is_string())
+        return parsed.is_discarded() ? fragment : parsed.get<std::string>();
+    if (parsed.is_array()) {
+        std::vector<std::string> parts;
+        for (const auto& v : parsed)
+            parts.push_back(v.is_string() ? v.get<std::string>() : v.dump());
+        return boost::algorithm::join(parts, ", ");
+    }
+    return parsed.dump();
+}
+
+} // namespace
+
+const char* pnp_preserved_store_label(PnpPreservedSource source)
+{
+    switch (source) {
+    case PnpPreservedSource::PrintPreset:    return "Print";
+    case PnpPreservedSource::FilamentPreset: return "Filament";
+    case PnpPreservedSource::PrinterPreset:  return "Printer";
+    case PnpPreservedSource::Project:        return "Object";
+    }
+    return "Object";
+}
+
+std::vector<PnpPreservedKey> pnp_preserved_key_rows_for_stores(
+    const ConfigBase::t_unknown_config_values& print_carrier,
+    const ConfigBase::t_unknown_config_values& filament_carrier,
+    const ConfigBase::t_unknown_config_values& printer_carrier,
+    const ConfigBase::t_unknown_config_values& object_carrier)
+{
+    std::set<std::string> keys;
+    for (const auto& kv : print_carrier)    keys.insert(kv.first);
+    for (const auto& kv : filament_carrier) keys.insert(kv.first);
+    for (const auto& kv : printer_carrier)  keys.insert(kv.first);
+    for (const auto& kv : object_carrier)   keys.insert(kv.first);
+
+    const ConfigBase::t_unknown_config_values* carriers[] = {
+        &print_carrier, &filament_carrier, &printer_carrier, &object_carrier};
+    const PnpPreservedSource stores[] = {
+        PnpPreservedSource::PrintPreset, PnpPreservedSource::FilamentPreset,
+        PnpPreservedSource::PrinterPreset, PnpPreservedSource::Project};
+
+    std::vector<PnpPreservedKey> rows;
+    rows.reserve(keys.size() * 2);
+    for (const std::string& key : keys) {
+        for (size_t i = 0; i < 4; ++i) {
+            if (auto it = carriers[i]->find(key); it != carriers[i]->end())
+                rows.push_back({key, render_carrier_fragment(it->second), stores[i]});
+        }
+    }
+    return rows;
 }
 
 std::vector<PnpPreservedKey> pnp_preserved_key_rows(const ConfigBase::t_unknown_config_values& preset_carrier,
                                                     const ConfigBase::t_unknown_config_values& project_carrier)
 {
-    // One row per (key, carrier) pair: the two carriers are written back
-    // independently by ticket 03's save paths, so the list shows every entry
-    // and tags its store. Sorted by key (both carriers are std::maps); the
-    // preset copy precedes the project copy when a key sits in both.
-    std::set<std::string> keys;
-    for (const auto& kv : preset_carrier)
-        keys.insert(kv.first);
-    for (const auto& kv : project_carrier)
-        keys.insert(kv.first);
+    static const ConfigBase::t_unknown_config_values empty;
+    return pnp_preserved_key_rows_for_stores(preset_carrier, empty, empty, project_carrier);
+}
 
-    std::vector<PnpPreservedKey> rows;
-    rows.reserve(keys.size() * 2);
-    auto push_row = [&rows](const std::string& key, const std::string& fragment, PnpPreservedSource source) {
-        // Each entry is the key's serialized JSON fragment (ticket 03's
-        // dump()-store). Parse it back and render it the way the user would
-        // have typed it; a fragment that will not parse is shown raw, so
-        // nothing the file holds is ever invisible.
-        nlohmann::json parsed = nlohmann::json::parse(fragment, nullptr, false);
-        if (parsed.is_discarded() || parsed.is_string()) {
-            rows.push_back({key, parsed.is_discarded() ? fragment : parsed.get<std::string>(), source});
-        } else if (parsed.is_array()) {
-            std::vector<std::string> parts;
-            for (const auto& v : parsed)
-                parts.push_back(v.is_string() ? v.get<std::string>() : v.dump());
-            rows.push_back({key, boost::algorithm::join(parts, ", "), source});
-        } else {
-            // numbers / bools: the JSON text is close enough to typed text.
-            rows.push_back({key, parsed.dump(), source});
-        }
-    };
-    for (const std::string& key : keys) {
-        if (auto it = preset_carrier.find(key); it != preset_carrier.end())
-            push_row(key, it->second, PnpPreservedSource::PrintPreset);
-        if (auto it = project_carrier.find(key); it != project_carrier.end())
-            push_row(key, it->second, PnpPreservedSource::Project);
+size_t pnp_preserved_purge_store(PnpPreservedSource                    source,
+                                 ConfigBase::t_unknown_config_values& print_carrier,
+                                 ConfigBase::t_unknown_config_values& filament_carrier,
+                                 ConfigBase::t_unknown_config_values& printer_carrier,
+                                 ConfigBase::t_unknown_config_values& object_carrier)
+{
+    ConfigBase::t_unknown_config_values* carrier = nullptr;
+    switch (source) {
+    case PnpPreservedSource::PrintPreset:    carrier = &print_carrier;    break;
+    case PnpPreservedSource::FilamentPreset: carrier = &filament_carrier; break;
+    case PnpPreservedSource::PrinterPreset:  carrier = &printer_carrier;  break;
+    case PnpPreservedSource::Project:        carrier = &object_carrier;   break;
     }
-    return rows;
+    if (carrier == nullptr)
+        return 0;
+    const size_t removed = carrier->size();
+    carrier->clear();
+    return removed;
 }
 
 std::string pnp_preserved_value_text(const ConfigBase::t_unknown_config_values& carrier, const std::string& key)

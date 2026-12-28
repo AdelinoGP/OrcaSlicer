@@ -2,6 +2,7 @@
 // See PnpModelExport.hpp for the contract.
 
 #include "PnpModelExport.hpp"
+#include "PnpModelOverride.hpp"
 #include "PnpModelSidecar.hpp"
 
 #include <set>
@@ -146,6 +147,15 @@ bool export_plate_3mf_for_pnp(int plate_idx, const boost::filesystem::path& path
     if (const std::string& schema = PnpBackend::get().schema_json(); !schema.empty())
         schema_doc = nlohmann::json::parse(schema, nullptr, /*allow_exceptions=*/false);
     const nlohmann::json* schema_ptr = (schema_doc.is_discarded() || schema_doc.is_null()) ? nullptr : &schema_doc;
+    // Ticket 10: translate/schema-guard per-object and per-modifier metadata
+    // (Metadata/model_settings.config) and per-layer-range overrides
+    // (Metadata/layer_config_ranges.xml) through the same Orca translator.
+    std::vector<PnpConfigWarning> override_warnings;
+    if (!rewrite_pnp_3mf_model_overrides(path, &cfg, schema_ptr, &override_warnings))
+        return pnp_export_fail(error, "failed to translate per-object/layer overrides in the 3MF");
+    for (const PnpConfigWarning& warning : override_warnings)
+        BOOST_LOG_TRIVIAL(warning) << "export_plate_3mf_for_pnp: override " << warning.key
+                                   << " (" << warning.orca_value << "): " << warning.sent_value;
     if (!merge_translated_config_into_3mf(path, translated_config, schema_ptr))
         return pnp_export_fail(error, "failed to merge the translated config into the 3MF sidecar");
 

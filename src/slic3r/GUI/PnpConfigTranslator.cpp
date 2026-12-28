@@ -6,6 +6,7 @@
 #include "PnpConfigTranslator.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -32,9 +33,8 @@ using nlohmann::json;
 // pass asks the live backend instead, so a key pnp starts declaring is copied
 // with no fork edit. This array survives only as the unprobed fallback, so that
 // a translate() with no schema behaves exactly as it did before ticket 05.
-// It is deliberately NOT kept in sync with the backend any more; two entries
-// (`support_type`, `infill_shift_step`) are keys pnp reads through channels the
-// wire cannot describe — see UNDECLARED_LIVE_KEYS.
+// It is deliberately NOT kept in sync with the backend any more; the live
+// schema's own declarations are the only authority once a probe has run.
 //
 // Ticket 09 added `close_fan_the_first_x_layers`, `enable_overhang_bridge_fan`,
 // `enable_support`, `fan_max_speed`, `fan_min_speed` and
@@ -135,20 +135,6 @@ const char* const TIER_A_KEYS[] = {
     "use_relative_e_distances",
 };
 
-// Keys the backend genuinely reads but declares through no channel the
-// `module config-schema` wire can express (ticket 01, finding 7):
-// `support_type` and `support_family` are read out of
-// `resolved_config.extensions` by the support-generator claim selector, and
-// `infill_shift_step` via a bare `config.get()` inside rectilinear-infill.
-// Without this they would read as unimplemented and, worse, drift (ticket 06)
-// would call them dead. The honest fix is pnp-side — declare them, as ticket 10
-// does for host-key metadata — at which point this array goes away.
-const char* const UNDECLARED_LIVE_KEYS[] = {
-    "support_type",
-    "support_family",
-    "infill_shift_step",
-};
-
 // Derive the handled set from what translate() actually routed.
 //
 //     handled(k) = k is itself a key the backend declares       (identity)
@@ -200,61 +186,87 @@ PnpWarningClass tier_d_class(const std::string& key)
     return PnpWarningClass::NotYetMapped;
 }
 
-// Pattern → fill-role holder remap (ticket 013, reopened past v1). pnp
-// selects the infill module per fill-role claim via the ResolvedConfig
-// {top,bottom,bridge,sparse}_fill_holder keys; Orca's pattern enums have no
-// pnp equivalent, so each value is remapped to the module id that holds the
-// claim. Only modules that actually hold the claim are offered — gyroid and
-// lightning hold claim:sparse-fill only, so top/bottom never map to them
-// (an unknown holder makes the module emit nothing for that role, a silent
-// loss). Everything else falls back to rectilinear-infill, the only module
-// holding all four claims, with a lossy-fallback warning.
-struct PatternValue
+// Pattern keys map onto pnp fill-role holder keys and role claims. This is the
+// translation contract (which claim each Orca pattern key drives), not a
+// module/holder roster: candidates and fallbacks derive from the backend's
+// `claims[]` catalog (ticket 10).
+struct PatternKeySpec
 {
-    const char* orca_value;
-    const char* module;
+    const char* orca_key;
+    const char* pnp_key;
+    const char* claim_id;
 };
 
-struct PatternRow
+const PatternKeySpec PATTERN_KEYS[] = {
+    {"sparse_infill_pattern",          "sparse_fill_holder",          "claim:sparse-fill"},
+    {"top_surface_pattern",            "top_fill_holder",             "claim:top-fill"},
+    {"bottom_surface_pattern",         "bottom_fill_holder",          "claim:bottom-fill"},
+    {"internal_solid_infill_pattern",  "internal_solid_fill_holder",  "claim:internal-solid-fill"},
+};
+
+const PatternKeySpec* pattern_spec_for(const std::string& orca_key)
 {
-    const char*        orca_key;
-    const char*        pnp_key;   // holder key in the pnp config
-    const char*        fallback;  // module id for values with no pnp module
-    const PatternValue* supported;
-    size_t             supported_count;
-};
-
-const PatternValue SPARSE_PATTERNS[] = {
-    {"rectilinear", "rectilinear-infill"},
-    {"gyroid",      "gyroid-infill"},
-    {"lightning",   "lightning-infill"},
-};
-const PatternValue SOLID_PATTERNS[] = {
-    {"rectilinear", "rectilinear-infill"},
-};
-
-const PatternRow PATTERN_ROWS[] = {
-    {"sparse_infill_pattern",  "sparse_fill_holder",  "rectilinear-infill", SPARSE_PATTERNS, 3},
-    {"top_surface_pattern",    "top_fill_holder",     "rectilinear-infill", SOLID_PATTERNS,  1},
-    {"bottom_surface_pattern", "bottom_fill_holder",  "rectilinear-infill", SOLID_PATTERNS,  1},
-};
-
-const PatternRow* pattern_row_for(const std::string& orca_key)
-{
-    for (const PatternRow& row : PATTERN_ROWS)
-        if (orca_key == row.orca_key)
-            return &row;
+    for (const PatternKeySpec& spec : PATTERN_KEYS)
+        if (orca_key == spec.orca_key)
+            return &spec;
     return nullptr;
 }
 
-// Module id for an orca pattern value, or nullptr when the value has no pnp
-// module (the caller falls back and warns).
-const char* pattern_module_for(const PatternRow& row, const std::string& value)
+std::string normalize_identifier(const std::string& text)
 {
-    for (size_t i = 0; i < row.supported_count; ++i)
-        if (value == row.supported[i].orca_value)
-            return row.supported[i].module;
-    return nullptr;
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text)
+        if (std::isalnum(static_cast<unsigned char>(c)))
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    return out;
+}
+
+std::string module_pattern_id(const std::string& module_id)
+{
+    // Module ids may be reverse-domain qualified ("com.core.gyroid-infill");
+    // the catalog contains the short id ("gyroid-infill") in practice, but
+    // normalize both spellings.
+    const size_t dot = module_id.rfind('.');
+    std::string  short_id = dot == std::string::npos ? module_id : module_id.substr(dot + 1);
+    if (short_id.size() > 7 && short_id.compare(short_id.size() - 7, 7, "-infill") == 0)
+        short_id.resize(short_id.size() - 7);
+    return normalize_identifier(short_id);
+}
+
+// Process-wide claim catalog, installed from the live schema's `claims[]`
+// table alongside the key universe.
+PnpClaimCatalog s_claim_catalog;
+bool            s_claim_catalog_known = false;
+
+// Module id for an orca pattern value, or empty when the value has no pnp
+// candidate holding the key's claim.
+std::string pattern_candidate_for(const std::string& claim_id, const std::string& value)
+{
+    const auto claim_it = s_claim_catalog.find(claim_id);
+    if (claim_it == s_claim_catalog.end())
+        return {};
+    const std::string wanted = normalize_identifier(value);
+    for (const std::string& candidate : claim_it->second.candidates)
+        if (module_pattern_id(candidate) == wanted)
+            return candidate;
+    // Some module ids differ from the Orca spelling by the "-infill" suffix
+    // or qualifiers only; also accept a candidate whose normalized id starts
+    // with the value (e.g. "lateral_honeycomb" vs "lateral-honeycomb").
+    if (wanted.size() >= 4) {
+        for (const std::string& candidate : claim_it->second.candidates)
+            if (module_pattern_id(candidate) == wanted)
+                return candidate;
+    }
+    return {};
+}
+
+std::string pattern_fallback_for(const std::string& claim_id)
+{
+    const auto claim_it = s_claim_catalog.find(claim_id);
+    if (claim_it != s_claim_catalog.end() && ! claim_it->second.default_holder.empty())
+        return claim_it->second.default_holder;
+    return "rectilinear-infill";
 }
 
 // Convert element 0 of a vector option's vserialize() to a typed JSON value.
@@ -478,22 +490,22 @@ PnpTranslationResult translate(const DynamicPrintConfig& cfg, const PnpKeyUniver
         out["sparse_infill_speed"] = v;
     }
 
-    // Pattern → fill-role holder (ticket 013, reopened past v1): pnp selects
-    // the infill module per claim via the *_fill_holder keys. Orca pattern
-    // values are remapped to the module id holding the claim; values with no
-    // pnp module fall back to rectilinear-infill (the only module holding
-    // all four claims) with a lossy-fallback warning.
-    for (const PatternRow& row : PATTERN_ROWS) {
-        if (cfg.option(row.orca_key) == nullptr)
+    // Pattern -> fill-role holder (ticket 10): pnp selects the infill module
+    // per claim via the *_fill_holder keys. Candidate modules and the fallback
+    // holder derive from the backend's claims[] catalog; values with no
+    // candidate holding the claim fall back to the claim's default holder with
+    // a lossy-fallback warning.
+    for (const PatternKeySpec& spec : PATTERN_KEYS) {
+        if (cfg.option(spec.orca_key) == nullptr)
             continue;
-        route(row.orca_key, row.pnp_key);
-        const std::string value  = serialize_or_empty(cfg, row.orca_key);
-        const char*       module = pattern_module_for(row, value);
-        if (module == nullptr) {
-            module = row.fallback;
-            warn(row.orca_key, PnpWarningClass::LossyFallback, value, module);
+        route(spec.orca_key, spec.pnp_key);
+        const std::string value    = serialize_or_empty(cfg, spec.orca_key);
+        std::string       module   = pattern_candidate_for(spec.claim_id, value);
+        if (module.empty()) {
+            module = pattern_fallback_for(spec.claim_id);
+            warn(spec.orca_key, PnpWarningClass::LossyFallback, value, module);
         }
-        out[row.pnp_key] = module;
+        out[spec.pnp_key] = module;
     }
 
     // Fork-specific bridge module picker (ticket 013, reopened past v1):
@@ -769,6 +781,12 @@ PnpKeyUniverse pnp_key_universe_from_schema(const json& schema_doc)
     if (!schema_doc.is_object())
         return universe;
 
+    // A 1.6.0+ document also carries the role-claim catalog the pattern
+    // translation/tints derive from; install it alongside the universe so a
+    // caller wiring the live document gets both from one place.
+    if (const auto claims = schema_doc.find("claims"); claims != schema_doc.end() && claims->is_array())
+        set_pnp_claim_catalog(pnp_claim_catalog_from_schema(schema_doc));
+
     const auto collect = [&universe](const json& field) {
         if (!field.is_object())
             return;
@@ -793,15 +811,49 @@ PnpKeyUniverse pnp_key_universe_from_schema(const json& schema_doc)
         for (const json& field : *host)
             collect(field);
 
-    // Only extend a universe the document actually described: an empty or
-    // malformed reply must stay empty so callers can tell "no evidence" from
-    // "a backend that declares only these".
-    if (!universe.empty())
-        for (const char* key : UNDECLARED_LIVE_KEYS)
-            universe.insert(key);
-
     return universe;
 }
+
+PnpClaimCatalog pnp_claim_catalog_from_schema(const json& schema_doc)
+{
+    PnpClaimCatalog catalog;
+    if (! schema_doc.is_object())
+        return catalog;
+    const auto claims = schema_doc.find("claims");
+    if (claims == schema_doc.end() || ! claims->is_array())
+        return catalog;
+    for (const json& entry : *claims) {
+        if (! entry.is_object())
+            continue;
+        auto id = entry.find("claim_id");
+        if (id == entry.end() || ! id->is_string())
+            continue;
+        PnpClaimInfo info;
+        info.claim_id = id->get<std::string>();
+        if (auto def = entry.find("default_holder"); def != entry.end() && def->is_string())
+            info.default_holder = def->get<std::string>();
+        if (auto cands = entry.find("candidates"); cands != entry.end() && cands->is_array())
+            for (const json& c : *cands)
+                if (c.is_string())
+                    info.candidates.emplace_back(c.get<std::string>());
+        catalog[info.claim_id] = std::move(info);
+    }
+    return catalog;
+}
+
+void set_pnp_claim_catalog(PnpClaimCatalog catalog)
+{
+    s_claim_catalog       = std::move(catalog);
+    s_claim_catalog_known = true;
+}
+
+void reset_pnp_claim_catalog()
+{
+    s_claim_catalog.clear();
+    s_claim_catalog_known = false;
+}
+
+bool pnp_claim_catalog_known() { return s_claim_catalog_known; }
 
 bool pnp_schema_reports_host_keys(const json& schema_doc)
 {
@@ -902,14 +954,13 @@ bool pnp_key_is_unimplemented(const std::string& orca_key)
 
 bool pnp_pattern_value_supported(const std::string& orca_key, const std::string& orca_value)
 {
-    const PatternRow* row = pattern_row_for(orca_key);
-    return row != nullptr && pattern_module_for(*row, orca_value) != nullptr;
+    const PatternKeySpec* spec = pattern_spec_for(orca_key);
+    return spec != nullptr && ! pattern_candidate_for(spec->claim_id, orca_value).empty();
 }
 
 bool pnp_pattern_key(const std::string& orca_key)
 {
-    return orca_key == "sparse_infill_pattern" || orca_key == "top_surface_pattern"
-        || orca_key == "bottom_surface_pattern" || orca_key == "internal_solid_infill_pattern";
+    return pattern_spec_for(orca_key) != nullptr;
 }
 
 namespace {

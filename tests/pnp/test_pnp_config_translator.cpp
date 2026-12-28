@@ -56,6 +56,39 @@ struct ScopedUniverse
     ~ScopedUniverse() { PnpConfigTranslator::reset_pnp_key_universe(); }
 };
 
+// Ticket 10: pattern support now derives from the backend's claims[] catalog.
+// This fixture mirrors the integrated fill modules' claims.
+PnpConfigTranslator::PnpClaimCatalog default_claims()
+{
+    PnpConfigTranslator::PnpClaimCatalog catalog;
+    auto add = [&catalog](const char* id, const char* def, std::vector<std::string> candidates) {
+        PnpConfigTranslator::PnpClaimInfo info;
+        info.claim_id = id;
+        info.default_holder = def;
+        info.candidates = std::move(candidates);
+        catalog[id] = std::move(info);
+    };
+    add("claim:sparse-fill", "rectilinear-infill",
+        {"crosshatch-infill", "gyroid-infill", "lateral-honeycomb-infill", "lateral-lattice-infill",
+         "lightning-infill", "locked-zag-infill", "rectilinear-infill"});
+    add("claim:top-fill", "rectilinear-infill",
+        {"gyroid-infill", "monotonic-infill", "rectilinear-infill"});
+    add("claim:bottom-fill", "rectilinear-infill",
+        {"gyroid-infill", "monotonic-infill", "rectilinear-infill"});
+    add("claim:internal-solid-fill", "rectilinear-infill",
+        {"gyroid-infill", "monotonic-infill", "rectilinear-infill"});
+    return catalog;
+}
+
+struct ScopedClaims
+{
+    explicit ScopedClaims(PnpConfigTranslator::PnpClaimCatalog c)
+    {
+        PnpConfigTranslator::set_pnp_claim_catalog(std::move(c));
+    }
+    ~ScopedClaims() { PnpConfigTranslator::reset_pnp_claim_catalog(); }
+};
+
 bool has_warning_for(const std::vector<PnpConfigWarning>& warnings, const std::string& key)
 {
     for (const PnpConfigWarning& w : warnings)
@@ -536,10 +569,10 @@ TEST_CASE("the key universe is read from both wire halves", "[pnp][translator][t
     // Host keys count: ticket 01 measured 62 keys that live only in this half,
     // 14 of them curated-table targets that a schema-only view calls dead.
     REQUIRE(universe.count("travel_speed") == 1);
-    // Keys pnp reads through channels the wire cannot describe (ticket 01
-    // finding 7) are added so they neither tint amber nor read as dead.
-    REQUIRE(universe.count("support_type") == 1);
-    REQUIRE(universe.count("infill_shift_step") == 1);
+    // Ticket 10 deleted UNDECLARED_LIVE_KEYS: un-declared keys must no longer
+    // be injected into the universe behind the wire's back.
+    REQUIRE(universe.count("support_type") == 0);
+    REQUIRE(universe.count("infill_shift_step") == 0);
 
     SECTION("a wire with no host array yields the module half only")
     {
@@ -761,6 +794,8 @@ TEST_CASE("pnp_key_is_unimplemented agrees with translate()'s warnings", "[pnp][
 
 TEST_CASE("infill pattern keys remap to pnp fill-role holders", "[pnp][translator]")
 {
+    ScopedClaims claims{default_claims()};
+
     SECTION("sparse gyroid maps to the gyroid module, no warning")
     {
         auto res = PnpConfigTranslator::translate(make_config({{"sparse_infill_pattern", "gyroid"}}));
@@ -779,23 +814,23 @@ TEST_CASE("infill pattern keys remap to pnp fill-role holders", "[pnp][translato
         REQUIRE(res.json.at("sparse_fill_holder").get<std::string>() == "rectilinear-infill");
         REQUIRE_FALSE(has_warning_for(res.warnings, "sparse_infill_pattern"));
     }
-    SECTION("sparse crosshatch (Orca default) falls back with a lossy warning")
+    SECTION("sparse crosshatch is claim-supported and maps to crosshatch-infill")
     {
         auto res = PnpConfigTranslator::translate(make_config({{"sparse_infill_pattern", "crosshatch"}}));
-        REQUIRE(res.json.at("sparse_fill_holder").get<std::string>() == "rectilinear-infill");
-        REQUIRE(has_warning_for(res.warnings, "sparse_infill_pattern"));
+        REQUIRE(res.json.at("sparse_fill_holder").get<std::string>() == "crosshatch-infill");
+        REQUIRE_FALSE(has_warning_for(res.warnings, "sparse_infill_pattern"));
     }
-    SECTION("sparse honeycomb falls back with a lossy warning")
+    SECTION("sparse honeycomb (no candidate module) falls back with a lossy warning")
     {
         auto res = PnpConfigTranslator::translate(make_config({{"sparse_infill_pattern", "honeycomb"}}));
         REQUIRE(res.json.at("sparse_fill_holder").get<std::string>() == "rectilinear-infill");
         REQUIRE(has_warning_for(res.warnings, "sparse_infill_pattern"));
     }
-    SECTION("top monotonic (Orca default) falls back with a lossy warning")
+    SECTION("top monotonic is claim-supported and maps to monotonic-infill")
     {
         auto res = PnpConfigTranslator::translate(make_config({{"top_surface_pattern", "monotonic"}}));
-        REQUIRE(res.json.at("top_fill_holder").get<std::string>() == "rectilinear-infill");
-        REQUIRE(has_warning_for(res.warnings, "top_surface_pattern"));
+        REQUIRE(res.json.at("top_fill_holder").get<std::string>() == "monotonic-infill");
+        REQUIRE_FALSE(has_warning_for(res.warnings, "top_surface_pattern"));
     }
     SECTION("top rectilinear maps without a warning")
     {
@@ -803,17 +838,39 @@ TEST_CASE("infill pattern keys remap to pnp fill-role holders", "[pnp][translato
         REQUIRE(res.json.at("top_fill_holder").get<std::string>() == "rectilinear-infill");
         REQUIRE_FALSE(has_warning_for(res.warnings, "top_surface_pattern"));
     }
-    SECTION("top gyroid is not offered (gyroid holds no top-fill claim) and falls back")
+    SECTION("top gyroid maps to gyroid-infill (gyroid holds the top-fill claim)")
     {
         auto res = PnpConfigTranslator::translate(make_config({{"top_surface_pattern", "gyroid"}}));
-        REQUIRE(res.json.at("top_fill_holder").get<std::string>() == "rectilinear-infill");
-        REQUIRE(has_warning_for(res.warnings, "top_surface_pattern"));
+        REQUIRE(res.json.at("top_fill_holder").get<std::string>() == "gyroid-infill");
+        REQUIRE_FALSE(has_warning_for(res.warnings, "top_surface_pattern"));
     }
-    SECTION("bottom monotonic falls back with a lossy warning")
+    SECTION("bottom monotonic maps to monotonic-infill without a warning")
     {
         auto res = PnpConfigTranslator::translate(make_config({{"bottom_surface_pattern", "monotonic"}}));
-        REQUIRE(res.json.at("bottom_fill_holder").get<std::string>() == "rectilinear-infill");
-        REQUIRE(has_warning_for(res.warnings, "bottom_surface_pattern"));
+        REQUIRE(res.json.at("bottom_fill_holder").get<std::string>() == "monotonic-infill");
+        REQUIRE_FALSE(has_warning_for(res.warnings, "bottom_surface_pattern"));
+    }
+    SECTION("internal_solid_infill_pattern now translates through its claim (ticket 10 fix)")
+    {
+        auto res = PnpConfigTranslator::translate(make_config({{"internal_solid_infill_pattern", "monotonic"}}));
+        REQUIRE(res.json.at("internal_solid_fill_holder").get<std::string>() == "monotonic-infill");
+        REQUIRE_FALSE(has_warning_for(res.warnings, "internal_solid_infill_pattern"));
+    }
+    SECTION("claims catalog drives candidates and fallback dynamically")
+    {
+        PnpConfigTranslator::PnpClaimCatalog custom;
+        PnpConfigTranslator::PnpClaimInfo sparse;
+        sparse.claim_id = "claim:sparse-fill";
+        sparse.default_holder = "custom-default-infill";
+        sparse.candidates = {"com.example.gyroid-infill"};
+        custom[sparse.claim_id] = sparse;
+        ScopedClaims scoped{std::move(custom)};
+        auto ok = PnpConfigTranslator::translate(make_config({{"sparse_infill_pattern", "gyroid"}}));
+        REQUIRE(ok.json.at("sparse_fill_holder").get<std::string>() == "com.example.gyroid-infill");
+        REQUIRE_FALSE(has_warning_for(ok.warnings, "sparse_infill_pattern"));
+        auto fallback = PnpConfigTranslator::translate(make_config({{"sparse_infill_pattern", "lightning"}}));
+        REQUIRE(fallback.json.at("sparse_fill_holder").get<std::string>() == "custom-default-infill");
+        REQUIRE(has_warning_for(fallback.warnings, "sparse_infill_pattern"));
     }
 }
 
@@ -842,30 +899,47 @@ TEST_CASE("support_type is an identity Tier-A key", "[pnp][translator]")
         REQUIRE(res.json.at("support_type").get<std::string>() == value);
         REQUIRE_FALSE(has_warning_for(res.warnings, "support_type"));
     }
-    // support_type is declared by no channel the wire can describe, so it is
-    // carried by UNDECLARED_LIVE_KEYS and only reads implemented once a real
-    // universe has been built from a schema document (ticket 01, finding 7).
+    // support_type is declared on the wire now (host[] in the live backend);
+    // ticket 10 deleted UNDECLARED_LIVE_KEYS, so only a document that declares
+    // it makes it implemented.
+    {
+        const json doc = json::parse(R"({"schema": [{"module": "m",
+            "fields": [{"key": "layer_height", "type": "float"}]}],
+            "host": [{"key": "support_type", "type": "string"}]})");
+        ScopedUniverse u{PnpConfigTranslator::pnp_key_universe_from_schema(doc)};
+        REQUIRE_FALSE(PnpConfigTranslator::pnp_key_is_unimplemented("support_type"));
+    }
     {
         const json doc = json::parse(R"({"schema": [{"module": "m",
             "fields": [{"key": "layer_height", "type": "float"}]}]})");
         ScopedUniverse u{PnpConfigTranslator::pnp_key_universe_from_schema(doc)};
-        REQUIRE_FALSE(PnpConfigTranslator::pnp_key_is_unimplemented("support_type"));
+        REQUIRE(PnpConfigTranslator::pnp_key_is_unimplemented("support_type"));
     }
 }
 
-TEST_CASE("pnp_pattern_value_supported reflects the module tables", "[pnp][translator]")
+TEST_CASE("pnp_pattern_value_supported derives from the claims catalog", "[pnp][translator][ticket10]")
 {
+    SECTION("without a claims catalog nothing is marked supported") {
+        PnpConfigTranslator::reset_pnp_claim_catalog();
+        REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "gyroid"));
+    }
+
+    ScopedClaims claims{default_claims()};
     REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "gyroid"));
     REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "lightning"));
     REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "rectilinear"));
-    REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "crosshatch"));
+    REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "crosshatch"));
     REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("sparse_infill_pattern", "honeycomb"));
     REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("top_surface_pattern", "rectilinear"));
-    REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("top_surface_pattern", "monotonic"));
-    REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("top_surface_pattern", "gyroid"));
-    REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("bottom_surface_pattern", "monotonic"));
+    REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("top_surface_pattern", "monotonic"));
+    REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("top_surface_pattern", "gyroid"));
+    REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("bottom_surface_pattern", "monotonic"));
+    // Ticket 10 fix: internal_solid_infill_pattern participates via its own claim.
+    REQUIRE(PnpConfigTranslator::pnp_pattern_key("internal_solid_infill_pattern"));
+    REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("internal_solid_infill_pattern", "monotonic"));
+    REQUIRE(PnpConfigTranslator::pnp_pattern_value_supported("internal_solid_infill_pattern", "rectilinear"));
+    REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("internal_solid_infill_pattern", "honeycomb"));
     // Keys with no pattern mapping at all are fully unsupported.
-    REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("internal_solid_infill_pattern", "monotonic"));
     REQUIRE_FALSE(PnpConfigTranslator::pnp_pattern_value_supported("no_such_key", "whatever"));
 }
 

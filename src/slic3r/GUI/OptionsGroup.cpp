@@ -672,6 +672,25 @@ Option ConfigOptionsGroup::get_option(const std::string& opt_key, int opt_index 
 	return Option(*m_config->def()->get(opt_key), opt_id);
 }
 
+void ConfigOptionsGroup::update_pnp_condition_visibility()
+{
+    if (m_config == nullptr)
+        return;
+    for (Line &line : m_lines) {
+        const auto &options = line.get_options();
+        if (options.empty())
+            continue;
+        bool visible = true;
+        for (const Option &option : options) {
+            if (! pnp_key_visible_in_config(option.opt.opt_key, *m_config)) {
+                visible = false;
+                break;
+            }
+        }
+        line.toggle_visible = visible;
+    }
+}
+
 void ConfigOptionsGroup::on_change_OG(const t_config_option_key& opt_id, const boost::any& value)
 {
     if (opt_id == "printer_agent") {
@@ -707,6 +726,9 @@ void ConfigOptionsGroup::on_change_OG(const t_config_option_key& opt_id, const b
 		const std::string  &opt_key   = itOption.first;
         int                 opt_index = itOption.second;
 		this->change_opt_value(opt_key, value, opt_index == -1 ? 0 : opt_index);
+        update_pnp_condition_visibility();
+        if (m_grid_sizer)
+            update_visibility(wxGetApp().get_mode());
 	}
 
 	OptionsGroup::on_change_OG(opt_id, value);
@@ -827,6 +849,8 @@ void ConfigOptionsGroup::Show(const bool show)
 
 bool ConfigOptionsGroup::is_visible(ConfigOptionMode mode)
 {
+    if (m_hide_when_empty && m_lines.empty())
+        return false;
     if (m_options_mode.empty())
         return true;
     if (m_options_mode.size() == 1)
@@ -842,6 +866,12 @@ bool ConfigOptionsGroup::is_visible(ConfigOptionMode mode)
 
 bool ConfigOptionsGroup::update_visibility(ConfigOptionMode mode)
 {
+    update_pnp_condition_visibility();
+
+    if (m_hide_when_empty && m_lines.empty()) {
+        Show(false);
+        return false;
+    }
 	if (m_options_mode.empty() || !m_grid_sizer)
 		return true;
 
@@ -853,8 +883,12 @@ bool ConfigOptionsGroup::update_visibility(ConfigOptionMode mode)
 
 	int opt_mode_size = m_options_mode.size();
 	if (m_grid_sizer->GetEffectiveRowsCount() != opt_mode_size &&
-		opt_mode_size == 1)
-		return m_options_mode[0] <= mode;
+		opt_mode_size == 1) {
+        const bool line_visible = m_lines.empty() || m_lines.front().toggle_visible;
+        if (!line_visible)
+            Show(false);
+		return m_options_mode[0] <= mode && line_visible;
+    }
 
 	Show(true);
 

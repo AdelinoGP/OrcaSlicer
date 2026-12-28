@@ -63,22 +63,20 @@ PnpConfigKeySyncResult sync_from_schema(const std::string& schema_json);
 // malformed or empty document registers nothing.
 size_t register_from_schema(const std::string& schema_json);
 
-// Keys pnp declares on the wire but the host injects at slice time, so they
-// must never render as a user-editable control on the generated PNP page
-// (ticket 04; the prototype's skip list).
-//
-//   slice_has_paint — classic-perimeters.toml declares it; the host writes it
-//   into every module config, so the def is real but the value is never the
-//   user's to set. Pnp's `internal` wire flag is the delete-this answer (see
-//   the map's fog entry); keep this aligned with pnp if a second name appears.
-const std::vector<std::string>& pnp_host_injected_skip_keys();
-
-// One row of the read-only preserved-key list on the generated PNP Backend
+// One row of the preserved-key list on the generated PNP page. Ticket 10
+// extended the original two stores (print preset + project) to the four
+// per-store Purge groups shown on the live page: Print, Filament, Printer and
+// Object (the open project's Model carrier).
 enum class PnpPreservedSource
 {
     // The edited print preset's carrier (Preset::pnp_unknown_config).
     PrintPreset,
-    // The project 3mf's carrier (Model::pnp_unknown_config).
+    // The edited filament preset's carrier.
+    FilamentPreset,
+    // The edited printer preset's carrier.
+    PrinterPreset,
+    // The project 3mf's carrier (Model::pnp_unknown_config) — labelled
+    // "Object" on the live page's per-store Purge buttons.
     Project,
 };
 
@@ -106,6 +104,26 @@ struct PnpPreservedKey
 // the caller decides what a row renders as.
 std::vector<PnpPreservedKey> pnp_preserved_key_rows(const ConfigBase::t_unknown_config_values& preset_carrier,
                                                     const ConfigBase::t_unknown_config_values& project_carrier);
+
+// Four-store variant used by the live page's "Preserved Unknown Keys" section
+// (Print / Filament / Printer / Object). One row per (key, store) pair, sorted
+// by key then store order Print, Filament, Printer, Object.
+std::vector<PnpPreservedKey> pnp_preserved_key_rows_for_stores(
+    const ConfigBase::t_unknown_config_values& print_carrier,
+    const ConfigBase::t_unknown_config_values& filament_carrier,
+    const ConfigBase::t_unknown_config_values& printer_carrier,
+    const ConfigBase::t_unknown_config_values& object_carrier);
+
+// Human-readable store label ("Print", "Filament", "Printer", "Object").
+const char* pnp_preserved_store_label(PnpPreservedSource source);
+
+// Purge one store's carrier (all entries); returns how many keys were removed.
+// GUI-free so the per-store purge behavior stays unit-testable.
+size_t pnp_preserved_purge_store(PnpPreservedSource                    source,
+                                 ConfigBase::t_unknown_config_values& print_carrier,
+                                 ConfigBase::t_unknown_config_values& filament_carrier,
+                                 ConfigBase::t_unknown_config_values& printer_carrier,
+                                 ConfigBase::t_unknown_config_values& object_carrier);
 
 // Display text of one carrier entry: the same rendering the row list uses.
 // Empty string when the carrier does not hold the key.

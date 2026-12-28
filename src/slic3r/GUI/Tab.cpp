@@ -2667,6 +2667,20 @@ ConfigBase::t_unknown_config_values pnp_preset_carrier()
                              : bundle->prints.get_edited_preset().pnp_unknown_config;
 }
 
+ConfigBase::t_unknown_config_values pnp_filament_carrier()
+{
+    PresetBundle* bundle = wxGetApp().preset_bundle;
+    return bundle == nullptr ? ConfigBase::t_unknown_config_values{}
+                             : bundle->filaments.get_edited_preset().pnp_unknown_config;
+}
+
+ConfigBase::t_unknown_config_values pnp_printer_carrier()
+{
+    PresetBundle* bundle = wxGetApp().preset_bundle;
+    return bundle == nullptr ? ConfigBase::t_unknown_config_values{}
+                             : bundle->printers.get_edited_preset().pnp_unknown_config;
+}
+
 ConfigBase::t_unknown_config_values pnp_project_carrier()
 {
     // The project carrier lives on the Plater's Model (ticket 03 moves it
@@ -2678,6 +2692,12 @@ ConfigBase::t_unknown_config_values pnp_project_carrier()
 std::vector<PnpConfigKeys::PnpPreservedKey> pnp_active_preserved_rows()
 {
     return PnpConfigKeys::pnp_preserved_key_rows(pnp_preset_carrier(), pnp_project_carrier());
+}
+
+std::vector<PnpConfigKeys::PnpPreservedKey> pnp_all_preserved_rows()
+{
+    return PnpConfigKeys::pnp_preserved_key_rows_for_stores(
+        pnp_preset_carrier(), pnp_filament_carrier(), pnp_printer_carrier(), pnp_project_carrier());
 }
 
 Line pnp_banner_line(bool backend_missing)
@@ -2734,6 +2754,68 @@ void pnp_rebuild_optgroup_lines(ConfigOptionsGroup* og, TabPrint* tab, bool back
     og->append_line(pnp_banner_line(backend_missing));
     for (const PnpConfigKeys::PnpPreservedKey& row : pnp_active_preserved_rows())
         og->append_line(pnp_preserved_row_line(tab, row));
+}
+
+// Ticket 10: expandable "Preserved Unknown Keys" section on the live PnP
+// Modules page, with one Purge button per store (Print/Filament/Printer/Object).
+Line pnp_live_preserved_line(Tab* tab)
+{
+    Line line(wxEmptyString, wxEmptyString);
+    line.full_width = 1;
+    line.widget     = [tab](wxWindow* parent) {
+        const std::vector<PnpConfigKeys::PnpPreservedKey> rows = pnp_all_preserved_rows();
+
+        auto *outer = new wxBoxSizer(wxVERTICAL);
+        auto *toggle = new Button(parent, wxString::Format(_L("Preserved Unknown Keys (%zu)"), rows.size()));
+        toggle->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+        wxGetApp().UpdateDarkUI(toggle);
+        outer->Add(toggle, 0, wxALIGN_LEFT | wxALL, 4);
+
+        auto *content = new wxPanel(parent);
+        auto *content_sizer = new wxBoxSizer(wxVERTICAL);
+        const PnpConfigKeys::PnpPreservedSource stores[] = {
+            PnpConfigKeys::PnpPreservedSource::PrintPreset,
+            PnpConfigKeys::PnpPreservedSource::FilamentPreset,
+            PnpConfigKeys::PnpPreservedSource::PrinterPreset,
+            PnpConfigKeys::PnpPreservedSource::Project,
+        };
+        for (PnpConfigKeys::PnpPreservedSource store : stores) {
+            std::vector<const PnpConfigKeys::PnpPreservedKey *> store_rows;
+            for (const auto &row : rows)
+                if (row.source == store)
+                    store_rows.push_back(&row);
+            auto *store_sizer = new wxBoxSizer(wxHORIZONTAL);
+            const std::string label = std::string(PnpConfigKeys::pnp_preserved_store_label(store)) +
+                                      " (" + std::to_string(store_rows.size()) + ")";
+            store_sizer->Add(new wxStaticText(content, wxID_ANY, from_u8(label)),
+                0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+            auto *purge = new Button(content, _L("Purge"));
+            purge->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+            purge->SetToolTip(_L("Remove every preserved setting in this store; files stop carrying them after the next save."));
+            purge->Enable(!store_rows.empty());
+            purge->Bind(wxEVT_BUTTON, [tab, store](wxCommandEvent &) {
+                tab->purge_pnp_preserved_store(store);
+            });
+            wxGetApp().UpdateDarkUI(purge);
+            store_sizer->Add(purge, 0, wxALIGN_CENTER_VERTICAL);
+            content_sizer->Add(store_sizer, 0, wxALL, 4);
+            for (const PnpConfigKeys::PnpPreservedKey *row : store_rows) {
+                content_sizer->Add(new wxStaticText(content, wxID_ANY,
+                    from_u8(row->key) + " = " + from_u8(row->value)),
+                    0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+            }
+        }
+        content->SetSizer(content_sizer);
+        content->Hide();
+        toggle->Bind(wxEVT_BUTTON, [content, parent](wxCommandEvent &) {
+            content->Show(!content->IsShown());
+            parent->Layout();
+            content->GetParent()->Layout();
+        });
+        outer->Add(content, 0, wxEXPAND | wxLEFT | wxRIGHT, 4);
+        return outer;
+    };
+    return line;
 }
 
 } // namespace
@@ -3271,27 +3353,32 @@ void TabPrint::build_pnp_page()
     // The live branch requires a successful probe (sealed) and at least one
     // currently active registered key (disabled/uninstalled module keys stay
     // inactive and hidden). The degraded preserved-key page renders only when
-    // no probe/registration ever succeeded (seal false) -- ticket 02 fixed the
-    // inverted guard that previously rendered it on a healthy empty probe and
-    // never on a failed one.
-    if (pnp_config_keys_sealed() && !pnp_active_config_keys().empty()) {
-        const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpConfigKeys::pnp_host_injected_skip_keys());
-        if (!groups.empty()) {
-            auto pnp_page = add_options_page(L("PNP Backend"), "custom-gcode_other");
-            for (const PnpPageGroup& group : groups) {
-                auto og = pnp_page->new_optgroup(from_u8(group.category));
-                for (const std::string& key : group.keys)
-                    og->append_single_option_line(key);
-            }
+    // no probe/registration ever succeeded (seal false).
+    const bool include_preserved = m_type != Preset::TYPE_MODEL;
+    const bool has_preserved = include_preserved && !pnp_all_preserved_rows().empty();
+    if (pnp_config_keys_sealed() && (!pnp_active_config_keys().empty() || has_preserved)) {
+        // Hybrid placement (ticket 10): keys with a valid ui_placement.tab go
+        // to the bottom of their matching native Orca page as a labeled
+        // optgroup; unplaced keys fall back to the scope's PNP Modules page.
+        pnp_append_native_groups(PnpPresetScope::Print, PnpNativeTab::Quality,      L("Quality"));
+        pnp_append_native_groups(PnpPresetScope::Print, PnpNativeTab::Strength,     L("Strength"));
+        pnp_append_native_groups(PnpPresetScope::Print, PnpNativeTab::Speed,        L("Speed"));
+        pnp_append_native_groups(PnpPresetScope::Print, PnpNativeTab::Support,      L("Support"));
+        pnp_append_native_groups(PnpPresetScope::Print, PnpNativeTab::Multimaterial, L("Multimaterial"));
+        pnp_append_native_groups(PnpPresetScope::Print, PnpNativeTab::Others,       L("Others"));
+
+        const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpPresetScope::Print);
+        if (!groups.empty() || has_preserved) {
+            auto pnp_page = add_options_page(L("PNP Modules"), "custom-gcode_other");
+            pnp_append_groups_to_page(pnp_page.get(), groups);
+            if (include_preserved)
+                append_pnp_live_preserved_section(pnp_page.get());
             BOOST_LOG_TRIVIAL(info) << "pnp: generated settings page with " << groups.size() << " groups, "
                                     << pnp_active_config_keys().size() << " active options";
         }
     } else if (!pnp_config_keys_sealed()) {
         // Probe failed / never ran: fall back to the read-only preserved-key
-        // page driven by ticket 03's unknown-key carriers. Added
-        // unconditionally because build() runs before any project has loaded;
-        // the banner itself is the state's honest signal and rows are
-        // (re)appended at activation from whatever the carriers hold then.
+        // page driven by ticket 03's unknown-key carriers.
         auto pnp_page = add_options_page(L("PNP Backend"), "custom-gcode_other");
         build_pnp_preserved_page(pnp_page.get());
     }
@@ -3299,20 +3386,9 @@ void TabPrint::build_pnp_page()
 
 void TabPrint::rebuild_pnp_page()
 {
-    // Remove the previous PNP page (if any), rebuild it from the updated
-    // registry/active set, then refresh the tree and visible controls.
-    Page* old_page = nullptr;
-    for (auto it = m_pages.begin(); it != m_pages.end(); ++ it) {
-        if ((*it)->title() == L("PNP Backend")) {
-            old_page = it->get();
-            (*it)->clear();
-            if (m_active_page == old_page)
-                m_active_page = nullptr;
-            m_pages.erase(it);
-            break;
-        }
-    }
-
+    // Remove the previous PNP page/sections (if any), rebuild them from the
+    // updated registry/active set, then refresh the tree and visible controls.
+    pnp_clear_generated_ui(true);
     build_pnp_page();
 
     if (m_tabctrl != nullptr)
@@ -3343,9 +3419,21 @@ ConfigOptionsGroup* TabPrint::pnp_preserved_optgroup()
 
 void TabPrint::refresh_pnp_preserved_page()
 {
-    // Not degraded any more (the live branch ran instead): nothing to do.
-    if (pnp_config_keys_sealed())
+    // Live branch: keep the live PnP Modules page's expandable preserved-key
+    // section in step with the carriers (hidden when empty).
+    if (pnp_config_keys_sealed()) {
+        ConfigOptionsGroup* live = pnp_live_preserved_optgroup();
+        if (live == nullptr)
+            return;
+        const bool should_have = !pnp_all_preserved_rows().empty();
+        const bool has_line = !live->get_lines().empty();
+        if (should_have == has_line)
+            return;
+        live->clear();
+        if (should_have)
+            live->append_line(pnp_live_preserved_line(this));
         return;
+    }
     ConfigOptionsGroup* og = pnp_preserved_optgroup();
     if (og == nullptr)
         return;
@@ -3777,7 +3865,7 @@ void TabPrintModel::reset_model_config()
     wxGetApp().mainframe->on_config_changed(m_config);
 }
 
-bool TabPrintModel::has_key(std::string const& key)
+bool TabPrintModel::has_key(std::string const& key) const
 {
     return std::find(m_keys.begin(), m_keys.end(), key) != m_keys.end();
 }
@@ -4152,7 +4240,8 @@ void TabPrintPlate::update_custom_dirty(std::vector<std::string> &dirty_options,
 }
 
 TabPrintObject::TabPrintObject(ParamsPanel* parent) :
-    TabPrintModel(parent, concat(PrintObjectConfig().keys(), PrintRegionConfig().keys()))
+    TabPrintModel(parent, concat(concat(PrintObjectConfig().keys(), PrintRegionConfig().keys()),
+                                 pnp_overridable_keys(/*per_object=*/true, /*per_region=*/true, /*per_layer=*/false)))
 {
     m_parent_tab = wxGetApp().get_tab(Preset::TYPE_PRINT);
 }
@@ -4166,7 +4255,8 @@ void TabPrintObject::notify_changed(ObjectBase * object)
 //BBS: GUI refactor
 
 TabPrintPart::TabPrintPart(ParamsPanel* parent) :
-    TabPrintModel(parent, concat({"support_type"}, PrintRegionConfig().keys()))
+    TabPrintModel(parent, concat(concat({"support_type"}, PrintRegionConfig().keys()),
+                                 pnp_overridable_keys(/*per_object=*/false, /*per_region=*/true, /*per_layer=*/false)))
 {
     // PNP fork (ticket 17): per-region support type lives on parameter
     // modifiers only; the save gate in TabPrintModel::on_value_change
@@ -4183,7 +4273,8 @@ void TabPrintPart::notify_changed(ObjectBase * object)
 
 static std::string layer_height = "layer_height";
 TabPrintLayer::TabPrintLayer(ParamsPanel* parent) :
-    TabPrintModel(parent, concat({ layer_height }, PrintRegionConfig().keys()))
+    TabPrintModel(parent, concat(concat({ layer_height }, PrintRegionConfig().keys()),
+                                 pnp_overridable_keys(/*per_object=*/false, /*per_region=*/false, /*per_layer=*/true)))
 {
     m_parent_tab = wxGetApp().get_model_tab();
 }
@@ -4929,6 +5020,39 @@ void TabFilament::build()
         optgroup->append_single_option_line(option);
 
         //build_preset_description_line(optgroup.get());
+
+    build_pnp_page();
+}
+
+void TabFilament::build_pnp_page()
+{
+    const bool have_preserved = !pnp_all_preserved_rows().empty();
+    if (!pnp_config_keys_sealed() || (pnp_active_config_keys().empty() && !have_preserved))
+        return;
+    pnp_append_native_groups(PnpPresetScope::Filament, PnpNativeTab::Filament, L("Filament"));
+    const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpPresetScope::Filament);
+    if (!groups.empty() || have_preserved) {
+        auto pnp_page = add_options_page(L("PNP Modules"), "custom-gcode_other");
+        pnp_append_groups_to_page(pnp_page.get(), groups);
+        append_pnp_live_preserved_section(pnp_page.get());
+    }
+}
+
+void TabFilament::rebuild_pnp_scope_pages()
+{
+    pnp_clear_generated_ui(false);
+    build_pnp_page();
+    if (m_tabctrl != nullptr)
+        rebuild_page_tree();
+    clear_pages();
+    if (m_parent != nullptr && m_parent->is_active_and_shown_tab(this) && m_active_page != nullptr)
+        activate_selected_page([]() {});
+}
+
+bool TabFilament::rebuild_pnp_pages()
+{
+    rebuild_pnp_scope_pages();
+    return true;
 }
 
 // Reload current config (aka presets->edited_preset->config) into the UI fields.
@@ -5575,6 +5699,38 @@ void TabPrinter::build_fff()
     //    build_preset_description_line(optgroup.get());
 #endif
     build_unregular_pages(true);
+    build_pnp_page();
+}
+
+void TabPrinter::build_pnp_page()
+{
+    const bool have_preserved = !pnp_all_preserved_rows().empty();
+    if (!pnp_config_keys_sealed() || (pnp_active_config_keys().empty() && !have_preserved))
+        return;
+    pnp_append_native_groups(PnpPresetScope::Printer, PnpNativeTab::Printer, L("Basic information"));
+    const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpPresetScope::Printer);
+    if (!groups.empty() || have_preserved) {
+        auto pnp_page = add_options_page(L("PNP Modules"), "custom-gcode_other");
+        pnp_append_groups_to_page(pnp_page.get(), groups);
+        append_pnp_live_preserved_section(pnp_page.get());
+    }
+}
+
+void TabPrinter::rebuild_pnp_scope_pages()
+{
+    pnp_clear_generated_ui(false);
+    build_pnp_page();
+    if (m_tabctrl != nullptr)
+        rebuild_page_tree();
+    clear_pages();
+    if (m_parent != nullptr && m_parent->is_active_and_shown_tab(this) && m_active_page != nullptr)
+        activate_selected_page([]() {});
+}
+
+bool TabPrinter::rebuild_pnp_pages()
+{
+    rebuild_pnp_scope_pages();
+    return true;
 }
 
 void TabPrinter::build_sla()
@@ -7602,6 +7758,159 @@ bool Tab::may_discard_current_dirty_preset(PresetCollection *presets /*= nullptr
     }
 
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// PnpModularFrontendMap ticket 10: schema-driven placement and live PnP page
+// helpers shared by TabPrint/TabFilament/TabPrinter.
+// ---------------------------------------------------------------------------
+Page* Tab::find_page_by_title(const wxString& title) const
+{
+    for (const PageShp& page : m_pages)
+        if (page->title() == title)
+            return page.get();
+    return nullptr;
+}
+
+void Tab::pnp_append_groups_to_page(Page* page, const std::vector<PnpPageGroup>& groups)
+{
+    if (page == nullptr)
+        return;
+    for (const PnpPageGroup& group : groups) {
+        std::vector<std::string> keys;
+        for (const std::string& key : group.keys)
+            if (pnp_key_allowed_on_tab(key))
+                keys.push_back(key);
+        if (keys.empty())
+            continue;
+        const wxString label = from_u8(group.category.empty() ? std::string("PnP Modules") : group.category);
+        ConfigOptionsGroupShp og = page->new_optgroup(label);
+        og->set_pnp_generated(true);
+        og->set_hide_when_empty(true);
+        for (const std::string& key : keys)
+            og->append_single_option_line(key);
+    }
+}
+
+void Tab::pnp_append_native_groups(PnpPresetScope scope, PnpNativeTab tab, const wxString& page_title)
+{
+    Page* page = find_page_by_title(page_title);
+    pnp_append_groups_to_page(page, pnp_placed_groups(scope, tab));
+}
+
+void Tab::pnp_clear_generated_ui(bool remove_preserved_page)
+{
+    for (const PageShp& page : m_pages) {
+        auto& optgroups = page->m_optgroups;
+        for (const ConfigOptionsGroupShp& og : optgroups)
+            if (og->is_pnp_generated())
+                og->clear();
+        optgroups.erase(std::remove_if(optgroups.begin(), optgroups.end(),
+            [](const ConfigOptionsGroupShp& og) { return og->is_pnp_generated(); }), optgroups.end());
+    }
+    for (auto it = m_pages.begin(); it != m_pages.end();) {
+        const bool is_live = (*it)->title() == L("PNP Modules");
+        const bool is_degraded = remove_preserved_page && (*it)->title() == L("PNP Backend");
+        if (is_live || is_degraded) {
+            (*it)->clear();
+            if (m_active_page == it->get())
+                m_active_page = nullptr;
+            it = m_pages.erase(it);
+        } else {
+            ++ it;
+        }
+    }
+}
+
+ConfigOptionsGroup* Tab::pnp_live_preserved_optgroup() const
+{
+    for (const PageShp& page : m_pages)
+        if (page->title() == L("PNP Modules"))
+            for (const ConfigOptionsGroupShp& og : page->m_optgroups)
+                if (og->title == L("Preserved Unknown Keys"))
+                    return og.get();
+    return nullptr;
+}
+
+void Tab::append_pnp_live_preserved_section(Page* page)
+{
+    if (page == nullptr)
+        return;
+    ConfigOptionsGroupShp og = page->new_optgroup(L("Preserved Unknown Keys"), L"param_gcode");
+    og->set_pnp_generated(true);
+    og->set_hide_when_empty(true);
+    if (!pnp_all_preserved_rows().empty())
+        og->append_line(pnp_live_preserved_line(this));
+}
+
+void Tab::purge_pnp_preserved_store(PnpConfigKeys::PnpPreservedSource store)
+{
+    PresetBundle* bundle = wxGetApp().preset_bundle;
+    Plater*       plater = wxGetApp().plater();
+    size_t        removed = 0;
+    const char*   label   = PnpConfigKeys::pnp_preserved_store_label(store);
+    switch (store) {
+    case PnpConfigKeys::PnpPreservedSource::PrintPreset:
+        if (bundle != nullptr) {
+            auto& carrier = bundle->prints.get_edited_preset().pnp_unknown_config;
+            removed = carrier.size();
+            carrier.clear();
+        }
+        break;
+    case PnpConfigKeys::PnpPreservedSource::FilamentPreset:
+        if (bundle != nullptr) {
+            auto& carrier = bundle->filaments.get_edited_preset().pnp_unknown_config;
+            removed = carrier.size();
+            carrier.clear();
+        }
+        break;
+    case PnpConfigKeys::PnpPreservedSource::PrinterPreset:
+        if (bundle != nullptr) {
+            auto& carrier = bundle->printers.get_edited_preset().pnp_unknown_config;
+            removed = carrier.size();
+            carrier.clear();
+        }
+        break;
+    case PnpConfigKeys::PnpPreservedSource::Project:
+        if (plater != nullptr) {
+            removed = plater->model().pnp_unknown_config.size();
+            plater->model().pnp_unknown_config.clear();
+        }
+        break;
+    }
+    if (removed == 0)
+        return;
+
+    // Refresh every live preserved section on this tab.
+    const bool still_has_rows = !pnp_all_preserved_rows().empty();
+    for (const PageShp& page : m_pages)
+        for (const ConfigOptionsGroupShp& og : page->m_optgroups)
+            if (og->is_pnp_generated() && og->title == L("Preserved Unknown Keys")) {
+                og->clear();
+                if (still_has_rows)
+                    og->append_line(pnp_live_preserved_line(this));
+            }
+
+    if (store == PnpConfigKeys::PnpPreservedSource::Project) {
+        if (plater != nullptr)
+            plater->set_plater_dirty(true);
+    } else {
+        if (Tab* dirty_tab = wxGetApp().get_tab(
+                store == PnpConfigKeys::PnpPreservedSource::PrintPreset    ? Preset::TYPE_PRINT :
+                store == PnpConfigKeys::PnpPreservedSource::FilamentPreset ? Preset::TYPE_FILAMENT :
+                                                                             Preset::TYPE_PRINTER))
+            dirty_tab->update_dirty();
+        if (plater != nullptr)
+            plater->update_project_dirty_from_presets();
+    }
+
+    clear_pages();
+    if (m_parent != nullptr && m_parent->is_active_and_shown_tab(this) && m_active_page != nullptr)
+        activate_selected_page([]() {});
+    else if (m_active_page != nullptr)
+        activate_selected_page([]() {});
+
+    BOOST_LOG_TRIVIAL(info) << "pnp: purged " << removed << " preserved key(s) from the " << label << " store";
 }
 
 void Tab::clear_pages()

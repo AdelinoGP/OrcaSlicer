@@ -812,6 +812,43 @@ extern PrintConfigDef print_config_def;
 // (config-schema `scope`) rather than the fork guessing from the key name.
 enum class PnpPresetScope { Print, Filament, Printer };
 
+// Native Orca settings tabs a schema `ui_placement.tab` hint can target (ticket
+// 10). Quality/Strength/Speed/Support/Multimaterial/Others live on the Process
+// tab; Filament and Printer are the matching top-level scope tabs. `None`
+// means no native placement: the key falls back to the dedicated PnP Modules
+// page on its scope tab.
+enum class PnpNativeTab { None, Quality, Strength, Speed, Support, Multimaterial, Others, Filament, Printer };
+
+// Typed `ui_placement` hint from config-schema 1.5.0+ (ticket 10).
+struct PnpUiPlacement
+{
+    bool        present { false };
+    std::string tab;
+    std::string section;
+    std::string group;
+    int         order { 0 };
+};
+
+// Per-key schema metadata retained by the runtime registry (ticket 10).
+struct PnpConfigKeyMeta
+{
+    bool          internal { false };
+    bool          overridable_per_object { false };
+    bool          overridable_per_region { false };
+    bool          overridable_per_layer { false };
+    std::string   module;
+    // Human-readable module label (`modules[].display_name`, else module id).
+    std::string   module_label;
+    PnpUiPlacement ui_placement;
+    // Raw `visible_if` JSON predicate (empty when none). Kept as text so this
+    // header stays free of the nlohmann include.
+    std::string   visible_if_json;
+    bool          has_visible_if { false };
+};
+
+// Override scopes a registered PnP key may be eligible for (ticket 10).
+enum class PnpOverrideScope { Object, Region, Layer };
+
 // One pnp config key, as parsed from the `module config-schema` reply. Carries
 // only what registration needs; richer UI metadata (group, tooltip, ranges) is
 // applied when present but is not required.
@@ -841,6 +878,27 @@ struct PnpConfigKeyDef
     bool                        has_max { false };
     double                      min { 0. };
     double                      max { 0. };
+
+    // ---- ticket 10 schema metadata (config-schema 1.5.0+/1.6.0) ----
+    // Internal/host-injected field: registered and translated, never rendered as
+    // a user-editable control or offered in override tabs.
+    bool                        internal { false };
+    // Effective override eligibility, resolved from the schema's explicit flags
+    // or `denied_scopes` by the parser.
+    bool                        overridable_per_object { false };
+    bool                        overridable_per_region { false };
+    bool                        overridable_per_layer { false };
+    // Enclosing schema module id (or "host" for the host[] half), plus the
+    // catalog display label used for the placed `<Module Name>` optgroup.
+    std::string                 module;
+    std::string                 module_label;
+    // Enum value -> human-readable label (`value_labels`).
+    std::map<std::string, std::string> value_labels;
+    // Typed placement hint.
+    PnpUiPlacement              ui_placement;
+    // Raw `visible_if` predicate JSON.
+    std::string                 visible_if_json;
+    bool                        has_visible_if { false };
 };
 
 // Append `keys` to print_config_def and to the matching preset option lists.
@@ -892,28 +950,62 @@ struct PnpPageGroup
 {
     // The schema `group` string, verbatim and untranslated.
     std::string              category;
-    // Member keys, alphabetical.
+    // Member keys, alphabetical (or ui_placement order for placed groups).
     std::vector<std::string> keys;
     // True when the group's name is also an Orca settings-page name (Support,
-    // Quality, Speed, Walls). The group still renders on the PNP page; nothing
-    // merges. Kept as data so review can see the overlap.
+    // Quality, Speed, Walls). Kept as data so review can see the overlap.
     bool                     matches_orca_page { false };
+    // Lowest ui_placement.order in the group (placed groups only).
+    int                      order { 0 };
 };
 
-// Bucket the registered pnp keys into page optgroups: by the def's category
-// (the schema `group`), groups ordered by descending key count with
-// alphabetical ties, keys alphabetical inside each group. Only currently
-// active keys are rendered; disabled/uninstalled module keys are hidden until
-// the module returns. `skip_keys` are excluded (the host-injected skip list).
-// GUI-free so the layout stays unit-testable; the caller decides what a group
-// renders as.
-std::vector<PnpPageGroup> pnp_page_groups(const std::vector<std::string> &skip_keys = {});
+// Bucket the unplaced active registered pnp keys of `scope` into the dedicated
+// PnP Modules page's optgroups: by the def's category (the schema `group`),
+// groups ordered by descending key count with alphabetical ties, keys
+// alphabetical inside each group. Keys with a valid native `ui_placement` are
+// placed on their native tab instead and do not appear here; internal keys
+// (schema `internal: true`) never render. GUI-free.
+std::vector<PnpPageGroup> pnp_page_groups(PnpPresetScope scope = PnpPresetScope::Print);
+
+// Active registered pnp keys of `scope` with a valid native `ui_placement`
+// targeting `tab`, bucketed into a labeled optgroup per schema group/module.
+// Groups sort by ui_placement order (then label), keys by order then name.
+// GUI-free so placement stays unit-testable.
+std::vector<PnpPageGroup> pnp_placed_groups(PnpPresetScope scope, PnpNativeTab tab);
+
+// Resolve a schema `ui_placement.tab` string to a native tab for a key of
+// `scope`; None when the tab is unknown or belongs to another scope's tab.
+PnpNativeTab pnp_resolve_placement_tab(const std::string &tab, PnpPresetScope scope);
+
+// Native tab a registered active key is placed on, or None (fallback page).
+PnpNativeTab pnp_key_native_tab(const std::string &key);
 
 // The preset a registered pnp key persists into, as declared on the wire.
-// Print-scoped keys render on the Process tab's generated page; a key of
-// another scope must NOT: its value lives in another preset's config, and
-// reloading it there reads a nullptr option (SchemaBridgeMap ticket 12 crash).
+// Print/Filament/Printer scoped keys render on their matching scope tab.
 PnpPresetScope pnp_registered_key_scope(const std::string &key);
+
+// Runtime metadata retained for a registered PnP key (ticket 10), or nullptr
+// when the key is not a registered dynamic PnP key.
+const PnpConfigKeyMeta *pnp_config_key_meta(const std::string &key);
+
+// True when the key is a registered dynamic PnP key with `internal: true`.
+bool pnp_key_is_internal(const std::string &key);
+
+// True when the key is a registered, currently active, non-internal dynamic
+// PnP key eligible for overrides at `scope` (object / region / layer), as
+// derived from the schema's override-granularity metadata.
+bool pnp_key_overridable(const std::string &key, PnpOverrideScope scope);
+
+// Sorted keys admitted as dynamic override candidates for a UI surface:
+//   per_object: keys eligible per object
+//   per_region: keys eligible per region/modifier
+//   per_layer:  keys eligible per layer range
+// GUI-free so the relaxed static filters stay unit-testable.
+std::vector<std::string> pnp_overridable_keys(bool per_object, bool per_region, bool per_layer);
+
+// Evaluate a registered key's `visible_if` predicate against `config`.
+// Keys without a predicate (or unrecognized predicates) are visible.
+bool pnp_key_visible_in_config(const std::string &key, const DynamicPrintConfig &config);
 
 class PresetCollection;
 class DynamicPrintConfig;

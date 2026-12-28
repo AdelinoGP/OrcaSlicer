@@ -32,10 +32,8 @@ void refresh_pnp_settings_tabs()
     for (Tab *tab : wxGetApp().tabs_list) {
         if (tab == nullptr)
             continue;
-        if (TabPrint *print_tab = dynamic_cast<TabPrint *>(tab)) {
-            print_tab->rebuild_pnp_page();
+        if (tab->rebuild_pnp_pages())
             continue;
-        }
         // Other tabs' controls read the amber "pnp does not bind this" tint
         // when they build; clearing their page controls makes the next
         // activation rebuild them with the updated universe.
@@ -97,6 +95,8 @@ PnpConfigKeySyncResult pnp_lifecycle_sync_registry_from_probe()
     BOOST_LOG_TRIVIAL(info) << "pnp: config key universe has " << universe.size() << " keys ("
                             << pnp_active_config_keys().size() << " active registered keys)";
     PnpConfigTranslator::set_pnp_key_universe(std::move(universe));
+    PnpConfigTranslator::set_pnp_claim_catalog(
+        PnpConfigTranslator::pnp_claim_catalog_from_schema(effective));
     return sync;
 }
 

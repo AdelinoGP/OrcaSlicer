@@ -82,6 +82,23 @@ void apply_schema_guard(nlohmann::json& config, const nlohmann::json& schema_doc
 // module half only, which is what those backends could describe.
 PnpKeyUniverse pnp_key_universe_from_schema(const nlohmann::json& schema_doc);
 
+// Role-claim catalog parsed from the `claims[]` table of a `config-schema`
+// 1.6.0+ document (ticket 10). Replaces the hardcoded pattern tables: pattern
+// dropdown support and holder translation derive every candidate and fallback
+// from this catalog.
+struct PnpClaimInfo
+{
+    std::string              claim_id;
+    std::string              default_holder;
+    std::vector<std::string> candidates;
+};
+using PnpClaimCatalog = std::map<std::string, PnpClaimInfo>;
+
+PnpClaimCatalog pnp_claim_catalog_from_schema(const nlohmann::json& schema_doc);
+void            set_pnp_claim_catalog(PnpClaimCatalog catalog);
+void            reset_pnp_claim_catalog();
+bool            pnp_claim_catalog_known();
+
 // True when `schema_doc` came from a backend whose wire reports host keys (the
 // `host` array added by wire 1.1.0, ticket 02). Gates the drift reconciliation
 // below: against a 1.0.0 document the universe is the module half only, and
@@ -144,10 +161,10 @@ std::set<std::string> pnp_handled_keys(const PnpKeyUniverse* universe);
 // than only on the PNP page's error banner.
 bool pnp_key_is_unimplemented(const std::string& orca_key);
 
-// True when `orca_value` of a pattern key maps to a real pnp infill module
-// (i.e. the module holds the fill-role claim the key translates to). False
-// for the fallback values and for keys with no pattern mapping at all.
-// Drives the per-item yellow tint in the pattern dropdowns.
+// True when `orca_value` of a pattern key maps to a candidate module holding
+// the fill-role claim the key translates to, derived from the installed
+// `claims[]` catalog. Drives the per-item yellow tint in pattern dropdowns
+// (including internal_solid_infill_pattern, which the old static table missed).
 bool pnp_pattern_value_supported(const std::string& orca_key, const std::string& orca_value);
 
 // True when `orca_key` is an infill-pattern enum key whose values are

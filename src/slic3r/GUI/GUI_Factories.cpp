@@ -178,6 +178,15 @@ std::vector<std::string> SettingsFactory::get_options(const bool is_part)
         std::vector<std::string> obj_options = obj_config.keys();
         options.insert(options.end(), obj_options.begin(), obj_options.end());
     }
+    // Ticket 10: admit active dynamic PnP keys whose schema override
+    // granularity allows this surface (object: per-object/per-region;
+    // part/modifier: per-region).
+    const std::vector<std::string> pnp_options =
+        is_part ? pnp_overridable_keys(false, true, false)
+                : pnp_overridable_keys(true, true, false);
+    options.insert(options.end(), pnp_options.begin(), pnp_options.end());
+    std::sort(options.begin(), options.end());
+    options.erase(std::unique(options.begin(), options.end()), options.end());
     return options;
 }
 
@@ -222,6 +231,17 @@ std::vector<SimpleSettingData> SettingsFactory::get_visible_options(const std::s
             options.insert(options.end(), OBJECT_CATEGORY_SETTINGS[category].begin(), OBJECT_CATEGORY_SETTINGS[category].end());
     }
 
+    // Ticket 10: dynamic PnP override keys appear under their schema category.
+    for (const std::string& key : (is_part ? pnp_overridable_keys(false, true, false)
+                                           : pnp_overridable_keys(true, true, false))) {
+        const ConfigOptionDef* def = print_config_def.get(key);
+        if (def == nullptr)
+            continue;
+        const std::string def_category = def->category.empty() ? std::string("PnP Modules") : def->category;
+        if (def_category == category || def->category == category)
+            options.push_back({key, def->label, 100});
+    }
+
     auto sort_func = [](SimpleSettingData& setting1, SimpleSettingData& setting2) {
         return (setting1.priority < setting2.priority);
     };
@@ -256,6 +276,22 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::get_all_v
         }
     }
 
+    // Ticket 10: dynamic PnP override keys grouped by their schema category.
+    for (const std::string& key : (is_part ? pnp_overridable_keys(false, true, false)
+                                           : pnp_overridable_keys(true, true, false))) {
+        const ConfigOptionDef* def = print_config_def.get(key);
+        if (def == nullptr)
+            continue;
+        const std::string category = def->category.empty() ? std::string("PnP Modules") : def->category;
+        option_maps[category].push_back({key, def->label, 100});
+    }
+    for (auto& kv : option_maps) {
+        std::vector<SimpleSettingData>& options = kv.second;
+        std::stable_sort(options.begin(), options.end(), [](const SimpleSettingData& a, const SimpleSettingData& b) {
+            return a.priority < b.priority;
+        });
+    }
+
     return option_maps;
 }
 
@@ -268,8 +304,13 @@ SettingsFactory::Bundle SettingsFactory::get_bundle(const DynamicPrintConfig* co
 
     // update options list according to print technology
     auto full_current_opts = get_options(!is_object_settings);
-    if (is_layer_settings)
+    if (is_layer_settings) {
         full_current_opts.push_back("layer_height");
+        const std::vector<std::string> layer_pnp = pnp_overridable_keys(false, false, true);
+        full_current_opts.insert(full_current_opts.end(), layer_pnp.begin(), layer_pnp.end());
+    }
+    std::sort(full_current_opts.begin(), full_current_opts.end());
+    full_current_opts.erase(std::unique(full_current_opts.begin(), full_current_opts.end()), full_current_opts.end());
     for (int i = opt_keys.size() - 1; i >= 0; --i)
         if (find(full_current_opts.begin(), full_current_opts.end(), opt_keys[i]) == full_current_opts.end())
             opt_keys.erase(opt_keys.begin() + i);
@@ -282,8 +323,14 @@ SettingsFactory::Bundle SettingsFactory::get_bundle(const DynamicPrintConfig* co
     Bundle bundle;
     for (auto& opt_key : opt_keys)
     {
-        auto category = config->def()->get(opt_key)->category;
-        if (is_improper_category(category, filaments_cnt, is_object_settings))
+        const ConfigOptionDef* opt_def = config->def()->get(opt_key);
+        if (opt_def == nullptr)
+            continue;
+        auto category = opt_def->category;
+        if (category.empty() && pnp_registered_config_key(opt_key))
+            category = "PnP Modules";
+        if (is_improper_category(opt_def->category, filaments_cnt, is_object_settings) &&
+            !pnp_registered_config_key(opt_key))
             continue;
 
         std::vector< std::string > new_category;

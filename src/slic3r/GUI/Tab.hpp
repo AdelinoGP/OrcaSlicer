@@ -34,6 +34,7 @@
 #include "wxExtensions.hpp"
 #include "ConfigManipulation.hpp"
 #include "OptionsGroup.hpp"
+#include "PnpConfigKeys.hpp"
 #include "libslic3r/Preset.hpp"
 //BBS: GUI refactor
 #include "Notebook.hpp"
@@ -338,6 +339,16 @@ public:
     // The tab is already constructed.
     bool 		completed() const { return m_completed; }
 	virtual bool supports_printer_technology(const PrinterTechnology tech) const = 0;
+	// Ticket 10: whether a dynamic PnP key may render on this tab instance
+	// (override tabs narrow this to their eligible key set).
+	virtual bool pnp_key_allowed_on_tab(const std::string& /*key*/) const { return true; }
+
+	// Ticket 10 live reload: rebuild schema-driven PnP sections/pages on this
+	// tab. Returns true when the tab handled its own refresh.
+	virtual bool rebuild_pnp_pages() { return false; }
+	// Ticket 10 live-page per-store purge: clears every preserved key in one
+	// store (Print / Filament / Printer / Object) and marks it dirty.
+	void		purge_pnp_preserved_store(PnpConfigKeys::PnpPreservedSource store);
 
 	void		create_preset_tab();
     void        add_scaled_button(wxWindow* parent, ScalableButton** btn, const std::string& icon_name,
@@ -465,6 +476,17 @@ public:
 
 protected:
 	void			create_line_with_widget(ConfigOptionsGroup* optgroup, const std::string& opt_key, const std::string& path, widget_t widget);
+	// Ticket 10 schema-driven placement helpers (GUI-side shell over the pure
+	// GUI-free grouping functions in PnpConfigKeyRegistry).
+	Page*			find_page_by_title(const wxString& title) const;
+	void			pnp_append_groups_to_page(Page* page, const std::vector<PnpPageGroup>& groups);
+	void			pnp_append_native_groups(PnpPresetScope scope, PnpNativeTab tab, const wxString& page_title);
+	// Remove every PnP-generated optgroup and the live PNP Modules page (and,
+	// optionally, the degraded legacy page) before rebuilding them.
+	void			pnp_clear_generated_ui(bool remove_preserved_page);
+	// Live PNP Modules page's expandable "Preserved Unknown Keys" section.
+	ConfigOptionsGroup* pnp_live_preserved_optgroup() const;
+	void			append_pnp_live_preserved_section(Page* page);
 	wxSizer*		compatible_widget_create(wxWindow* parent, PresetDependencies &deps);
 	void 			compatible_widget_reload(PresetDependencies &deps);
 	void			load_key_value(const std::string& opt_key, const boost::any& value, bool saved_value = false);
@@ -519,12 +541,13 @@ public:
 	// print preset's when from_preset, the open project's otherwise --
 	// re-render the list and mark the right surface dirty.
 	void		purge_pnp_preserved_key(const std::string& key, bool from_preset);
-	// Ticket 09 live reload: remove any existing PNP Backend page, rebuild it
+	// Ticket 09 live reload: remove any existing PNP page/sections, rebuild them
 	// from the current registry/active set and refresh the page tree/controls.
 	void		rebuild_pnp_page();
+	bool		rebuild_pnp_pages() override { rebuild_pnp_page(); return true; }
 
 private:
-	// Build the live or degraded PNP Backend page into m_pages.
+	// Build the live or degraded PNP page into m_pages.
 	void		build_pnp_page();
 	// Build the degraded page: banner + one optgroup holding the rows.
 	void		build_pnp_preserved_page(Page* pnp_page);
@@ -549,7 +572,8 @@ public:
 
 	virtual void reset_model_config();
 
-	bool has_key(std::string const &key);
+	bool has_key(std::string const &key) const;
+	bool pnp_key_allowed_on_tab(const std::string& key) const override { return has_key(key); }
 
 protected:
 	virtual void    activate_selected_page(std::function<void()> throw_if_canceled);
@@ -656,8 +680,13 @@ public:
     void        init_options_list() override;
     void        clear_pages() override;
 	bool 		supports_printer_technology(const PrinterTechnology tech) const override { return tech == ptFFF; }
+	bool		rebuild_pnp_pages() override;
 
 	void		on_value_change(const std::string& opt_key, const boost::any& value) override;
+
+private:
+	void		build_pnp_page();
+	void		rebuild_pnp_scope_pages();
 
     const std::string&	get_custom_gcode(const t_config_option_key& opt_key) override;
     void				set_custom_gcode(const t_config_option_key& opt_key, const std::string& value) override;
@@ -677,6 +706,8 @@ private:
 	double		m_belt_synced_tilt_x = 0.;
 	double		m_belt_synced_tilt_y = 0.;
 	void		append_option_line(ConfigOptionsGroupShp optgroup, const std::string opt_key, const std::string& label_path = "");
+	void		build_pnp_page();
+	void		rebuild_pnp_scope_pages();
 	bool		m_rebuild_kinematics_page = false;
 	void        update_input_shaper_menu(GCodeFlavor flavor);
 
@@ -728,6 +759,7 @@ public:
 
 	void		set_extruder_volume_type(int extruder_id, NozzleVolumeType type);
 	void		on_value_change(const std::string& opt_key, const boost::any& value) override;
+	bool		rebuild_pnp_pages() override;
 
 	wxSizer*	create_bed_shape_widget(wxWindow* parent);
 	void		cache_extruder_cnt(const DynamicPrintConfig* config = nullptr);

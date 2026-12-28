@@ -1339,6 +1339,13 @@ void ObjectList::paste_settings_into_list()
 
         auto keys = config_cache.keys();
         auto part_options = SettingsFactory::get_options(true);
+        auto layer_options = part_options;
+        {
+            const std::vector<std::string> pnp_layer = pnp_overridable_keys(false, false, true);
+            layer_options.insert(layer_options.end(), pnp_layer.begin(), pnp_layer.end());
+            std::sort(layer_options.begin(), layer_options.end());
+            layer_options.erase(std::unique(layer_options.begin(), layer_options.end()), layer_options.end());
+        }
         auto config       = &get_item_config(item);
         auto extruder     = config->option("extruder") ? config->option("extruder")->clone() : nullptr;
         config->reset();
@@ -1361,8 +1368,9 @@ void ObjectList::paste_settings_into_list()
         }
 
         for (const std::string& opt_key: keys) {
+            const auto& allowed = (item_type & itLayer) ? layer_options : part_options;
             if (item_type & (itVolume | itLayer) &&
-                std::find(part_options.begin(), part_options.end(), opt_key) == part_options.end())
+                std::find(allowed.begin(), allowed.end(), opt_key) == allowed.end())
                 continue; // we can't to add object specific options for the part's(itVolume | itLayer) config
 
             const ConfigOption* option = config_cache.option(opt_key);
