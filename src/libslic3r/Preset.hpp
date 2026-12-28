@@ -423,11 +423,11 @@ public:
     static const std::vector<std::string>&  sla_material_options();
     static const std::vector<std::string>&  sla_print_options();
 
-    // PNP fork (SchemaBridgeMap ticket 02): append backend-declared config keys
-    // to the option list for `scope`, so they persist through presets like any
-    // Orca key. Called once, from pnp_register_config_keys(), before the first
-    // PresetBundle exists — printer_options() memoises its list on first call,
-    // so a later append would not be seen.
+    // PNP fork (SchemaBridgeMap ticket 02 / PnpModularFrontendMap ticket 09):
+    // append backend-declared config keys to the option list for `scope`, so
+    // they persist through presets like any Orca key. Called on every append
+    // (startup or live reload); printer_options() reflects the update
+    // immediately instead of memoising its first-call snapshot.
     static void                             append_pnp_options(PnpPresetScope scope, const std::vector<std::string> &keys);
 
 	static void                             update_suffix_modified(const std::string& new_suffix_modified);
@@ -539,6 +539,10 @@ public:
     void            reset(bool delete_files);
 
     Preset::Type    type() const { return m_type; }
+    // Visit every live preset copy: stored presets (including defaults), the
+    // working edited copy and the saved snapshot. Used by the live PNP reload
+    // to backfill appended keys / migrate carriers without a restart.
+    void            visit_presets(const std::function<void(Preset&)> &visitor);
     // Name, to be used on the screen and in error messages. Not localized.
     std::string     name() const;
     // Name, to be used as a section name in config bundle, and as a folder name for presets.

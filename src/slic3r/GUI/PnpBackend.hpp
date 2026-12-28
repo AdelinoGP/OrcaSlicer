@@ -109,6 +109,12 @@ private:
 // longer declares. Call after each successful probe, once a notification manager
 // exists -- from post_init() at startup, and again after a Preferences re-probe.
 // Silent when there is nothing to report.
+// Probe one plugin bundle directory through the backend Module Catalog and
+// return the raw `module config-schema` JSON for that isolated bundle.
+bool pnp_probe_bundle_catalog(const boost::filesystem::path &bundle_dir,
+                              std::string                   &out_schema_json,
+                              std::string                   &out_err);
+
 void report_pnp_schema_drift();
 
 } // namespace GUI

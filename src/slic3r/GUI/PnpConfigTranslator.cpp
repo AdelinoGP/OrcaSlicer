@@ -874,7 +874,7 @@ std::set<std::string> pnp_handled_keys(const PnpKeyUniverse* universe)
     // unimplemented gap — the all-amber PNP page (ticket 12 follow-up).
     // Materialize them from their defs so the handled set matches what a
     // real preset carries.
-    for (const std::string& key : pnp_registered_config_keys())
+    for (const std::string& key : pnp_active_config_keys())
         cfg.option(key, true);
     return handled_from_routes(translate(cfg, universe).routed, universe);
 }

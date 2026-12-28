@@ -5,6 +5,7 @@
 #include "PnpSupportPreview.hpp"
 
 #include "PnpBackend.hpp"
+#include "PnpPluginManager.hpp"
 #include "PnpSlicingProcess.hpp" // pnp_job_object()
 
 #include <chrono>
@@ -46,6 +47,13 @@ PnpSupportPreviewRun run_support_preview(const boost::filesystem::path &model_3m
 		"--module-dir", backend.module_dir().string(),
 		"--output",     out_path.string(),
 	};
+	// Ticket 09: installed verified plugin bundles (including non-postprocess
+	// support modules) participate in support-preview too.
+	std::vector<std::string> args_with_plugins = args;
+	for (const auto &plugin_dir : pnp_active_installed_plugin_dirs(pnp_default_plugins_root())) {
+		args_with_plugins.push_back("--module-dir");
+		args_with_plugins.push_back(plugin_dir.string());
+	}
 	BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": " << backend.cli_path().string()
 	                        << " support-preview --input " << model_3mf.string()
 	                        << " --module-dir " << backend.module_dir().string()
@@ -55,7 +63,7 @@ PnpSupportPreviewRun run_support_preview(const boost::filesystem::path &model_3m
 	std::string stderr_tail;
 	try {
 		bp::ipstream err_stream;
-		bp::child    child(backend.cli_path().string(), bp::args(args),
+		bp::child    child(backend.cli_path().string(), bp::args(args_with_plugins),
 		                   bp::std_out > bp::null, bp::std_err > err_stream, bp::std_in < bp::null,
 #ifdef _WIN32
 		                   bp::windows::create_no_window,

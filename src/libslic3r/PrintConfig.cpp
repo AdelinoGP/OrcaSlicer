@@ -8928,11 +8928,12 @@ void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &va
         // and tree_support_with_infill sit in this ignore set yet still have
         // live Orca defs, and those must keep dropping exactly as upstream
         // does. Only keys this fork itself registered are exempt.
-        if (pnp_config_keys_sealed()) {
-            const std::vector<std::string>& registered = pnp_registered_config_keys();
-            if (std::find(registered.begin(), registered.end(), opt_key) != registered.end())
-                return;
-        }
+        // Live reload moves registered pnp keys back into the carrier on
+        // disable/uninstall; a key that is still owned by this registry keeps
+        // its live def (append-only: defs are never erased) even when inactive,
+        // so Orca's obsolete-key history must not drop it on load.
+        if (pnp_registered_config_key(opt_key))
+            return;
         opt_key = "";
         return;
     }

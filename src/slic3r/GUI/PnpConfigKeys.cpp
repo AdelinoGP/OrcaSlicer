@@ -201,14 +201,10 @@ const std::vector<std::string>& pnp_host_injected_skip_keys()
     return keys;
 }
 
-size_t register_from_schema(const std::string& schema_json)
+PnpConfigKeySyncResult sync_from_schema_document(const nlohmann::json& doc)
 {
-    if (schema_json.empty())
-        return 0;
-
-    const nlohmann::json doc = nlohmann::json::parse(schema_json, nullptr, false);
-    if (doc.is_discarded())
-        return 0;
+    if (!doc.is_object())
+        return {};
 
     // The pnp key names the curated table already writes. Derived by running
     // the translator over a stock default config rather than restated, so the
@@ -230,7 +226,49 @@ size_t register_from_schema(const std::string& schema_json)
                 curated_targets.insert(it.key());
     }
 
+    // A key this registry already owns must reach pnp_sync_config_keys() again
+    // on every re-probe so it can be re-activated; only Orca-builtin names and
+    // curated targets are "already bound".
     const auto already_bound = [&curated_targets](const std::string& key) {
+        if (pnp_registered_config_key(key))
+            return false;
+        return print_config_def.has(key) || curated_targets.count(key) > 0;
+    };
+
+    return pnp_sync_config_keys(parse_schema(doc, already_bound));
+}
+
+PnpConfigKeySyncResult sync_from_schema(const std::string& schema_json)
+{
+    if (schema_json.empty())
+        return {};
+    const nlohmann::json doc = nlohmann::json::parse(schema_json, nullptr, false);
+    if (doc.is_discarded())
+        return {};
+    return sync_from_schema_document(doc);
+}
+
+size_t register_from_schema(const std::string& schema_json)
+{
+    if (schema_json.empty())
+        return 0;
+
+    const nlohmann::json doc = nlohmann::json::parse(schema_json, nullptr, false);
+    if (doc.is_discarded())
+        return 0;
+
+    std::set<std::string> curated_targets;
+    {
+        const DynamicPrintConfig defaults = DynamicPrintConfig::full_print_config();
+        const PnpTranslationResult routed = PnpConfigTranslator::translate(defaults, nullptr);
+        if (routed.json.is_object())
+            for (auto it = routed.json.begin(); it != routed.json.end(); ++ it)
+                curated_targets.insert(it.key());
+    }
+
+    const auto already_bound = [&curated_targets](const std::string& key) {
+        if (pnp_registered_config_key(key))
+            return false;
         return print_config_def.has(key) || curated_targets.count(key) > 0;
     };
 

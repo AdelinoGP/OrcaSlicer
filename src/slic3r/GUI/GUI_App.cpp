@@ -113,6 +113,7 @@
 #include "PnpConfigWarningsLog.hpp"
 #include "PnpConfigKeys.hpp"
 #include "PnpConfigTranslator.hpp"
+#include "PnpModuleLifecycle.hpp"
 #include "UnsavedChangesDialog.hpp"
 #include "SavePresetDialog.hpp"
 #include "PrintHostDialogs.hpp"
@@ -3051,25 +3052,16 @@ bool GUI_App::on_init_inner()
     // the stock Orca key set is all that exists.
     if (is_editor()) {
         PnpBackend &pnp = PnpBackend::get();
+        // Ticket 09: load the persisted module/claim lifecycle selection before
+        // the probe so disabled modules' keys stay unregistered/inactive (their
+        // preset/project entries are preserved in pnp_unknown_config carriers
+        // until the module is enabled live).
+        pnp_lifecycle_init_from_app_config(*app_config);
         pnp.probe();
-        const size_t registered = PnpConfigKeys::register_from_schema(pnp.schema_json());
-        BOOST_LOG_TRIVIAL(info) << "pnp: " << registered << " backend config keys registered before preset load";
-
-        // Install the key universe the settings tabs' amber "pnp does not bind
-        // this" tint is derived from (SchemaBridgeMap ticket 05). Must follow
-        // register_from_schema, which needs the *unprobed* curated-table
-        // targets to decide what to register. If the probe failed this stays
-        // uninstalled and every key reads unimplemented, which is true: with no
-        // backend nothing reaches pnp.
-        if (!pnp.schema_json().empty()) {
-            const nlohmann::json doc = nlohmann::json::parse(pnp.schema_json(), nullptr, false);
-            if (!doc.is_discarded()) {
-                PnpConfigTranslator::PnpKeyUniverse universe =
-                    PnpConfigTranslator::pnp_key_universe_from_schema(doc);
-                BOOST_LOG_TRIVIAL(info) << "pnp: config key universe has " << universe.size() << " keys";
-                PnpConfigTranslator::set_pnp_key_universe(std::move(universe));
-            }
-        }
+        const PnpConfigKeySyncResult sync = pnp_lifecycle_sync_registry_from_probe();
+        BOOST_LOG_TRIVIAL(info) << "pnp: " << sync.added << " backend config keys appended before preset load ("
+                                << pnp_registered_config_keys().size() << " registered, "
+                                << pnp_active_config_keys().size() << " active)";
     }
 
     BOOST_LOG_TRIVIAL(info) << "loading systen presets...";

@@ -519,8 +519,13 @@ public:
 	// print preset's when from_preset, the open project's otherwise --
 	// re-render the list and mark the right surface dirty.
 	void		purge_pnp_preserved_key(const std::string& key, bool from_preset);
+	// Ticket 09 live reload: remove any existing PNP Backend page, rebuild it
+	// from the current registry/active set and refresh the page tree/controls.
+	void		rebuild_pnp_page();
 
 private:
+	// Build the live or degraded PNP Backend page into m_pages.
+	void		build_pnp_page();
 	// Build the degraded page: banner + one optgroup holding the rows.
 	void		build_pnp_preserved_page(Page* pnp_page);
 	// The page's single optgroup, or nullptr when the page does not exist.

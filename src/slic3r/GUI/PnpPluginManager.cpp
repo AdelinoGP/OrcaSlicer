@@ -36,67 +36,6 @@ std::string trim_ws(const std::string &s)
     return s.substr(start, end - start);
 }
 
-std::string strip_toml_comment(const std::string &line)
-{
-    bool in_double = false;
-    bool in_single = false;
-    bool escaped   = false;
-    for (size_t i = 0; i < line.size(); ++i) {
-        char c = line[i];
-        if (in_double) {
-            if (escaped) {
-                escaped = false;
-            } else if (c == '\\') {
-                escaped = true;
-            } else if (c == '"') {
-                in_double = false;
-            }
-        } else if (in_single) {
-            if (c == '\'')
-                in_single = false;
-        } else {
-            if (c == '"')
-                in_double = true;
-            else if (c == '\'')
-                in_single = true;
-            else if (c == '#')
-                return line.substr(0, i);
-        }
-    }
-    return line;
-}
-
-bool parse_toml_string_value(const std::string &raw, std::string &out)
-{
-    std::string v = trim_ws(raw);
-    if (v.size() >= 2 && v.front() == '"' && v.back() == '"') {
-        std::string res;
-        res.reserve(v.size() - 2);
-        for (size_t i = 1; i + 1 < v.size(); ++i) {
-            if (v[i] == '\\' && i + 2 < v.size()) {
-                char next = v[++i];
-                switch (next) {
-                case 'n': res.push_back('\n'); break;
-                case 'r': res.push_back('\r'); break;
-                case 't': res.push_back('\t'); break;
-                case '\\': res.push_back('\\'); break;
-                case '"': res.push_back('"'); break;
-                default: res.push_back(next); break;
-                }
-            } else {
-                res.push_back(v[i]);
-            }
-        }
-        out = std::move(res);
-        return true;
-    }
-    if (v.size() >= 2 && v.front() == '\'' && v.back() == '\'') {
-        out = v.substr(1, v.size() - 2);
-        return true;
-    }
-    return false;
-}
-
 bool is_safe_relative_path(const std::string &rel)
 {
     if (rel.empty() || rel.front() == '/' || rel.front() == '\\')
@@ -133,30 +72,6 @@ bool is_allowed_page_asset_ext(const fs::path &p)
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return ext == ".html" || ext == ".css" || ext == ".js";
-}
-
-bool is_known_stage_id(const std::string &stage)
-{
-    static const std::set<std::string> known {
-        "PrePass::MeshAnalysis",
-        "PrePass::LayerPlanning",
-        "PrePass::SeamPlanning",
-        "PrePass::SupportGeometry",
-        "Layer::Preparation",
-        "Layer::SlicePostProcess",
-        "Layer::Perimeters",
-        "Layer::PerimetersPostProcess",
-        "Layer::Infill",
-        "Layer::InfillPostProcess",
-        "Layer::Support",
-        "Layer::SupportPostProcess",
-        "Layer::PathOptimization",
-        "Layer::AnchoredEvents",
-        "PostPass::LayerFinalization",
-        "PostPass::GCodePostProcess",
-        "PostPass::TextPostProcess",
-    };
-    return known.count(stage) > 0;
 }
 
 bool is_valid_wasm_binary(const fs::path &wasm_path, std::string &err)
@@ -234,109 +149,14 @@ fs::path find_manifest_in_dir(const fs::path &bundle_dir)
     return candidates.front();
 }
 
-bool parse_manifest_file(const fs::path &manifest_path, PnpPluginRecord &rec, std::string &err)
+// Validate [[pages]] entries delivered by the backend Module Catalog: same
+// bundle-hygiene rules as before (relative pages/*.html, no traversal, no
+// symlinks, file exists) but the declarations come from the backend catalog,
+// not a hand-rolled TOML parser.
+bool validate_catalog_pages(const PnpPluginRecord &rec, std::string &err)
 {
-    std::ifstream in(manifest_path.string());
-    if (!in) {
-        err = "failed to read manifest: " + manifest_path.string();
-        return false;
-    }
-
-    std::string section;
-    bool        saw_stage_section = false;
-    bool        in_pages_array    = false;
-    PnpPluginPage *current_page   = nullptr;
-
-    std::string line;
-    size_t      line_no = 0;
-    while (std::getline(in, line)) {
-        ++line_no;
-        std::string cleaned = trim_ws(strip_toml_comment(line));
-        if (cleaned.empty())
-            continue;
-
-        if (cleaned.size() >= 4 && cleaned.substr(0, 2) == "[[" &&
-            cleaned.substr(cleaned.size() - 2) == "]]") {
-            std::string arr = trim_ws(cleaned.substr(2, cleaned.size() - 4));
-            in_pages_array  = (arr == "pages");
-            section         = arr;
-            if (in_pages_array) {
-                rec.pages.emplace_back();
-                current_page = &rec.pages.back();
-            } else {
-                current_page = nullptr;
-            }
-            continue;
-        }
-
-        if (cleaned.front() == '[' && cleaned.back() == ']') {
-            section        = trim_ws(cleaned.substr(1, cleaned.size() - 2));
-            in_pages_array = false;
-            current_page   = nullptr;
-            if (section == "stage")
-                saw_stage_section = true;
-            continue;
-        }
-
-        auto eq = cleaned.find('=');
-        if (eq == std::string::npos)
-            continue;
-        std::string key = trim_ws(cleaned.substr(0, eq));
-        std::string val = trim_ws(cleaned.substr(eq + 1));
-
-        std::string str_val;
-        if (section == "module") {
-            if (parse_toml_string_value(val, str_val)) {
-                if (key == "id")
-                    rec.id = str_val;
-                else if (key == "version")
-                    rec.version = str_val;
-                else if (key == "display-name")
-                    rec.display_name = str_val;
-                else if (key == "description")
-                    rec.description = str_val;
-                else if (key == "author")
-                    rec.author = str_val;
-                else if (key == "license")
-                    rec.license = str_val;
-            }
-        } else if (section == "stage") {
-            if (key == "id" && parse_toml_string_value(val, str_val))
-                rec.stage = str_val;
-        } else if (in_pages_array && current_page != nullptr) {
-            if (parse_toml_string_value(val, str_val)) {
-                if (key == "name")
-                    current_page->name = str_val;
-                else if (key == "title")
-                    current_page->title = str_val;
-                else if (key == "entry")
-                    current_page->entry = str_val;
-            }
-        }
-    }
-
-    if (rec.id.empty()) {
-        err = "missing required field 'module.id'";
-        return false;
-    }
-    if (rec.version.empty()) {
-        err = "missing required field 'module.version'";
-        return false;
-    }
-    if (!saw_stage_section || rec.stage.empty()) {
-        err = "missing required manifest section '[stage]' (page-only plugins are not supported in v1)";
-        return false;
-    }
-    if (!is_known_stage_id(rec.stage)) {
-        err = "unknown stage id '" + rec.stage + "'";
-        return false;
-    }
-    if (rec.display_name.empty())
-        rec.display_name = rec.id;
-
-    // Validate [[pages]] declarations.
     std::set<std::string> seen_pages;
-    for (auto &page : rec.pages) {
+    for (const auto &page : rec.pages) {
         if (page.name.empty() || page.title.empty() || page.entry.empty()) {
             err = "each [[pages]] entry must declare non-empty name, title, and entry";
             return false;
@@ -345,24 +165,24 @@ bool parse_manifest_file(const fs::path &manifest_path, PnpPluginRecord &rec, st
             err = "duplicate plugin page name '" + page.name + "' in [[pages]]";
             return false;
         }
-        std::replace(page.entry.begin(), page.entry.end(), '\\', '/');
-        if (!is_safe_relative_path(page.entry) || page.entry.rfind("pages/", 0) != 0 ||
-            page.entry.size() < 6 || page.entry.substr(page.entry.size() - 5) != ".html") {
-            err = "plugin page entry '" + page.entry +
+        std::string entry = page.entry;
+        std::replace(entry.begin(), entry.end(), '\\', '/');
+        if (!is_safe_relative_path(entry) || entry.rfind("pages/", 0) != 0 ||
+            entry.size() < 6 || entry.substr(entry.size() - 5) != ".html") {
+            err = "plugin page entry '" + entry +
                   "' must be a relative 'pages/*.html' path with no traversal";
             return false;
         }
-        if (has_symlink_component(rec.bundle_dir, page.entry)) {
-            err = "plugin page entry '" + page.entry + "' must not traverse symlinks";
+        if (has_symlink_component(rec.bundle_dir, entry)) {
+            err = "plugin page entry '" + entry + "' must not traverse symlinks";
             return false;
         }
         boost::system::error_code ec;
-        if (!fs::is_regular_file(rec.bundle_dir / page.entry, ec)) {
-            err = "plugin page entry '" + page.entry + "' does not exist in bundle";
+        if (!fs::is_regular_file(rec.bundle_dir / entry, ec)) {
+            err = "plugin page entry '" + entry + "' does not exist in bundle";
             return false;
         }
     }
-
     return true;
 }
 
@@ -452,6 +272,37 @@ std::vector<fs::path> split_env_paths(const char *env_val)
     return out;
 }
 
+// Locate manifest + companion wasm and validate local bundle hygiene without
+// consulting the backend catalog. Shared by inspect and the probe-free
+// active-installed-dirs scan.
+bool resolve_bundle_files(PnpPluginRecord &rec, std::string &err)
+{
+    boost::system::error_code ec;
+    if (!fs::is_directory(rec.bundle_dir, ec)) {
+        err = "plugin directory does not exist: " + rec.bundle_dir.string();
+        return false;
+    }
+    rec.manifest_path = find_manifest_in_dir(rec.bundle_dir);
+    if (rec.manifest_path.empty()) {
+        err = "no plugin manifest (.toml) found in " + rec.bundle_dir.string();
+        return false;
+    }
+    rec.wasm_path = rec.manifest_path;
+    rec.wasm_path.replace_extension(".wasm");
+
+    if (has_symlink_component(rec.bundle_dir, rec.wasm_path.filename().string())) {
+        err = "companion wasm file must not be a symlink";
+        return false;
+    }
+    if (!fs::is_regular_file(rec.wasm_path, ec)) {
+        err = "missing companion wasm binary: " + rec.wasm_path.filename().string();
+        return false;
+    }
+    if (!is_valid_wasm_binary(rec.wasm_path, err))
+        return false;
+    return true;
+}
+
 } // namespace
 
 bool PnpPluginRecord::has_page(const std::string &page_id) const
@@ -515,53 +366,117 @@ fs::path pnp_default_plugins_root()
     return fs::path(Slic3r::data_dir()) / "plugins";
 }
 
-PnpPluginRecord pnp_inspect_plugin_bundle(const fs::path &bundle_dir, PnpPluginSource source)
+bool pnp_apply_bundle_catalog_to_record(const nlohmann::json &schema_doc,
+                                        PnpPluginRecord     &rec,
+                                        std::string         &err)
+{
+    if (!schema_doc.is_object()) {
+        err = "backend module catalog response is not a JSON object";
+        return false;
+    }
+    const PnpModuleCatalog catalog = pnp_module_catalog_from_json(schema_doc);
+    if (catalog.has_modules) {
+        const PnpModuleCatalogEntry *chosen = nullptr;
+        for (const auto &m : catalog.modules) {
+            if (m.is_external()) {
+                chosen = &m;
+                break;
+            }
+        }
+        if (chosen == nullptr && !catalog.modules.empty())
+            chosen = &catalog.modules.front();
+        if (chosen == nullptr) {
+            err = "backend module catalog reports no module in bundle";
+            return false;
+        }
+        rec.id                = chosen->id;
+        rec.version           = chosen->version;
+        rec.stage             = chosen->stage;
+        rec.display_name      = chosen->label();
+        rec.description       = chosen->description;
+        rec.author            = chosen->author;
+        rec.license           = chosen->license;
+        rec.provenance        = chosen->provenance;
+        rec.claims            = chosen->claims;
+        rec.requires_claims   = chosen->requires_claims;
+        rec.region_splits     = chosen->region_splits;
+        rec.paint_only        = chosen->paint_only;
+        rec.toggleable        = chosen->toggleable;
+        rec.enabled_by_default = chosen->enabled_by_default;
+        rec.pages.clear();
+        for (const auto &p : chosen->pages)
+            rec.pages.push_back({p.name, p.title, p.entry});
+        return true;
+    }
+
+    // Backward-compatible fallback for a pre-1.6.0 config-schema document that
+    // has schema[] entries but no modules[] catalog: the backend still loaded
+    // and accepted the module, so its id is authoritative; version/stage are
+    // simply absent on that wire.
+    auto schema = schema_doc.find("schema");
+    if (schema != schema_doc.end() && schema->is_array()) {
+        for (const auto &module : *schema) {
+            if (!module.is_object())
+                continue;
+            auto id = module.find("module");
+            if (id != module.end() && id->is_string() && !id->get<std::string>().empty()) {
+                rec.id           = id->get<std::string>();
+                rec.display_name = rec.id;
+                rec.provenance   = "external";
+                return true;
+            }
+        }
+    }
+
+    err = "backend config-schema document reports no module catalog (config-schema < 1.6.0) and no module schema entries";
+    return false;
+}
+
+PnpPluginRecord pnp_inspect_plugin_bundle(const fs::path &bundle_dir, PnpPluginSource source,
+                                          const PnpCatalogProbeFn &probe)
 {
     PnpPluginRecord rec;
     rec.bundle_dir = bundle_dir;
     rec.source     = source;
     rec.status     = PnpPluginStatus::Invalid;
 
+    std::string file_err;
+    if (!resolve_bundle_files(rec, file_err)) {
+        rec.diagnostic = file_err;
+        return rec;
+    }
+
+    if (!probe) {
+        rec.diagnostic = "backend module catalog probe is not available";
+        return rec;
+    }
+
+    std::string schema_json;
+    std::string probe_err;
+    if (!probe(bundle_dir, schema_json, probe_err)) {
+        rec.diagnostic = probe_err.empty() ? "backend rejected the plugin bundle" : probe_err;
+        return rec;
+    }
+
+    const nlohmann::json doc = nlohmann::json::parse(schema_json, nullptr, false);
+    if (doc.is_discarded()) {
+        rec.diagnostic = "backend returned malformed config-schema JSON for plugin bundle";
+        return rec;
+    }
+
+    std::string catalog_err;
+    if (!pnp_apply_bundle_catalog_to_record(doc, rec, catalog_err)) {
+        rec.diagnostic = catalog_err;
+        return rec;
+    }
+
+    std::string page_err;
+    if (!validate_catalog_pages(rec, page_err)) {
+        rec.diagnostic = page_err;
+        return rec;
+    }
+
     boost::system::error_code ec;
-    if (!fs::is_directory(bundle_dir, ec)) {
-        rec.diagnostic = "plugin directory does not exist: " + bundle_dir.string();
-        return rec;
-    }
-
-    rec.manifest_path = find_manifest_in_dir(bundle_dir);
-    if (rec.manifest_path.empty()) {
-        rec.diagnostic = "no plugin manifest (.toml) found in " + bundle_dir.string();
-        return rec;
-    }
-
-    rec.wasm_path = rec.manifest_path;
-    rec.wasm_path.replace_extension(".wasm");
-
-    std::string parse_err;
-    if (!parse_manifest_file(rec.manifest_path, rec, parse_err)) {
-        rec.diagnostic = parse_err;
-        rec.status     = PnpPluginStatus::Invalid;
-        return rec;
-    }
-
-    if (has_symlink_component(bundle_dir, rec.wasm_path.filename().string())) {
-        rec.diagnostic = "companion wasm file must not be a symlink";
-        rec.status     = PnpPluginStatus::Invalid;
-        return rec;
-    }
-    if (!fs::is_regular_file(rec.wasm_path, ec)) {
-        rec.diagnostic = "missing companion wasm binary: " + rec.wasm_path.filename().string();
-        rec.status     = PnpPluginStatus::Invalid;
-        return rec;
-    }
-
-    std::string wasm_err;
-    if (!is_valid_wasm_binary(rec.wasm_path, wasm_err)) {
-        rec.diagnostic = wasm_err;
-        rec.status     = PnpPluginStatus::Invalid;
-        return rec;
-    }
-
     fs::path audit_path = bundle_dir / AUDIT_FILENAME;
     if (source == PnpPluginSource::Installed || fs::exists(audit_path, ec)) {
         std::string audit_err;
@@ -579,7 +494,8 @@ PnpPluginRecord pnp_inspect_plugin_bundle(const fs::path &bundle_dir, PnpPluginS
 }
 
 std::vector<PnpPluginRecord> pnp_discover_plugins(const fs::path              &plugins_root,
-                                                  const std::vector<fs::path> &extra_search_dirs)
+                                                  const std::vector<fs::path> &extra_search_dirs,
+                                                  const PnpCatalogProbeFn     &probe)
 {
     std::vector<PnpPluginRecord> results;
     std::set<std::string>        seen_dirs;
@@ -598,7 +514,7 @@ std::vector<PnpPluginRecord> pnp_discover_plugins(const fs::path              &p
         // If `root` itself directly contains a manifest, inspect it as a bundle.
         if (!find_manifest_in_dir(root).empty()) {
             if (seen_dirs.insert(canonical_key(root)).second)
-                results.push_back(pnp_inspect_plugin_bundle(root, source));
+                results.push_back(pnp_inspect_plugin_bundle(root, source, probe));
             return;
         }
 
@@ -615,7 +531,7 @@ std::vector<PnpPluginRecord> pnp_discover_plugins(const fs::path              &p
         std::sort(subdirs.begin(), subdirs.end());
         for (const auto &sub : subdirs) {
             if (seen_dirs.insert(canonical_key(sub)).second)
-                results.push_back(pnp_inspect_plugin_bundle(sub, source));
+                results.push_back(pnp_inspect_plugin_bundle(sub, source, probe));
         }
     };
 
@@ -633,10 +549,11 @@ std::vector<PnpPluginRecord> pnp_discover_plugins(const fs::path              &p
 bool pnp_install_plugin_bundle(const fs::path  &source_dir,
                                const fs::path  &plugins_root,
                                PnpPluginRecord &out_record,
-                               std::string     &err)
+                               std::string     &err,
+                               const PnpCatalogProbeFn &probe)
 {
-    // 1. Validate source bundle before touching plugins_root.
-    PnpPluginRecord candidate = pnp_inspect_plugin_bundle(source_dir, PnpPluginSource::SearchPath);
+    // 1. Validate source bundle through the backend catalog before touching plugins_root.
+    PnpPluginRecord candidate = pnp_inspect_plugin_bundle(source_dir, PnpPluginSource::SearchPath, probe);
     if (candidate.status == PnpPluginStatus::Invalid ||
         candidate.status == PnpPluginStatus::Modified) {
         err = candidate.diagnostic.empty() ? "invalid plugin bundle" : candidate.diagnostic;
@@ -772,7 +689,7 @@ bool pnp_install_plugin_bundle(const fs::path  &source_dir,
         return false;
     }
 
-    out_record = pnp_inspect_plugin_bundle(target, PnpPluginSource::Installed);
+    out_record = pnp_inspect_plugin_bundle(target, PnpPluginSource::Installed, probe);
     if (out_record.status != PnpPluginStatus::Verified) {
         err = "post-install audit failed: " + out_record.diagnostic;
         fs::remove_all(target, ec);
@@ -804,9 +721,34 @@ bool pnp_uninstall_plugin_bundle(const fs::path &bundle_dir,
 std::vector<fs::path> pnp_active_installed_plugin_dirs(const fs::path &plugins_root)
 {
     std::vector<fs::path> dirs;
-    for (const auto &rec : pnp_discover_plugins(plugins_root)) {
-        if (rec.source == PnpPluginSource::Installed && rec.status == PnpPluginStatus::Verified)
-            dirs.push_back(rec.bundle_dir);
+    boost::system::error_code ec;
+    if (!fs::is_directory(plugins_root, ec))
+        return dirs;
+
+    std::vector<fs::path> subdirs;
+    for (fs::directory_iterator it(plugins_root, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path &sub = it->path();
+        const std::string name = sub.filename().string();
+        if (!name.empty() && name.front() == '.')
+            continue;
+        if (fs::is_directory(sub, ec))
+            subdirs.push_back(sub);
+    }
+    std::sort(subdirs.begin(), subdirs.end());
+
+    for (const auto &sub : subdirs) {
+        PnpPluginRecord rec;
+        rec.bundle_dir = sub;
+        rec.source     = PnpPluginSource::Installed;
+        std::string err;
+        if (!resolve_bundle_files(rec, err))
+            continue;
+        fs::path audit_path = sub / AUDIT_FILENAME;
+        if (!fs::is_regular_file(audit_path, ec))
+            continue;
+        if (!verify_audit_file(rec, err))
+            continue;
+        dirs.push_back(sub);
     }
     return dirs;
 }

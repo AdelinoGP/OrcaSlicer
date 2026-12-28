@@ -3260,7 +3260,21 @@ void TabPrint::build()
     // failed AND a carrier is non-empty. A key resolves the moment its
     // module ships, so the row list rebuilds on every activation (see
     // TabPrint::refresh_pnp_preserved_page).
-    if (pnp_config_keys_sealed() && !pnp_registered_config_keys().empty()) {
+    build_pnp_page();
+}
+
+// PNP fork (PnpModularFrontendMap ticket 09): the generated/degraded PNP page
+// builder, split out of build() so it can also run on live reload without
+// restarting the app.
+void TabPrint::build_pnp_page()
+{
+    // The live branch requires a successful probe (sealed) and at least one
+    // currently active registered key (disabled/uninstalled module keys stay
+    // inactive and hidden). The degraded preserved-key page renders only when
+    // no probe/registration ever succeeded (seal false) -- ticket 02 fixed the
+    // inverted guard that previously rendered it on a healthy empty probe and
+    // never on a failed one.
+    if (pnp_config_keys_sealed() && !pnp_active_config_keys().empty()) {
         const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpConfigKeys::pnp_host_injected_skip_keys());
         if (!groups.empty()) {
             auto pnp_page = add_options_page(L("PNP Backend"), "custom-gcode_other");
@@ -3270,19 +3284,42 @@ void TabPrint::build()
                     og->append_single_option_line(key);
             }
             BOOST_LOG_TRIVIAL(info) << "pnp: generated settings page with " << groups.size() << " groups, "
-                                    << pnp_registered_config_keys().size() << " options";
+                                    << pnp_active_config_keys().size() << " active options";
         }
-    } else if (pnp_config_keys_sealed()) {
-        // Degraded and healthy-but-nothing-to-render both mean no page;
-        // only a failed probe (seal never set) falls back to the read-only
-        // preserved-key page. It is added unconditionally: build() runs
-        // before any project has loaded, so a page gated on the carriers
-        // would appear only after a restart; the banner itself is the
-        // state's honest signal, and the rows are (re)appended at
-        // activation from whatever the carriers hold then.
+    } else if (!pnp_config_keys_sealed()) {
+        // Probe failed / never ran: fall back to the read-only preserved-key
+        // page driven by ticket 03's unknown-key carriers. Added
+        // unconditionally because build() runs before any project has loaded;
+        // the banner itself is the state's honest signal and rows are
+        // (re)appended at activation from whatever the carriers hold then.
         auto pnp_page = add_options_page(L("PNP Backend"), "custom-gcode_other");
         build_pnp_preserved_page(pnp_page.get());
     }
+}
+
+void TabPrint::rebuild_pnp_page()
+{
+    // Remove the previous PNP page (if any), rebuild it from the updated
+    // registry/active set, then refresh the tree and visible controls.
+    Page* old_page = nullptr;
+    for (auto it = m_pages.begin(); it != m_pages.end(); ++ it) {
+        if ((*it)->title() == L("PNP Backend")) {
+            old_page = it->get();
+            (*it)->clear();
+            if (m_active_page == old_page)
+                m_active_page = nullptr;
+            m_pages.erase(it);
+            break;
+        }
+    }
+
+    build_pnp_page();
+
+    if (m_tabctrl != nullptr)
+        rebuild_page_tree();
+    clear_pages();
+    if (m_parent != nullptr && m_parent->is_active_and_shown_tab(this) && m_active_page != nullptr)
+        activate_selected_page([]() {});
 }
 
 // PNP fork (SchemaBridgeMap ticket 12): the degraded PNP page's TabPrint

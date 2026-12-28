@@ -4,6 +4,8 @@
 #include "PnpBackend.hpp"
 #include "Widgets/WebView.hpp"
 
+#include <algorithm>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -18,10 +20,14 @@
 #include <nlohmann/json.hpp>
 
 #include <wx/button.h>
+#include <wx/checklst.h>
 #include <wx/choicdlg.h>
+#include <wx/choice.h>
 #include <wx/dirdlg.h>
 #include <wx/listctrl.h>
 #include <wx/msgdlg.h>
+#include <wx/notebook.h>
+#include <wx/panel.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
@@ -34,6 +40,13 @@ namespace fs = boost::filesystem;
 namespace bp = boost::process;
 
 namespace {
+
+PnpCatalogProbeFn backend_probe()
+{
+    return [](const fs::path &bundle_dir, std::string &out_json, std::string &out_err) {
+        return pnp_probe_bundle_catalog(bundle_dir, out_json, out_err);
+    };
+}
 
 // JS shim injected at document start before any plugin page script runs (P3.5).
 // Exposes ONLY `window.pnpPlugin.pageData(pageId, request) -> Promise<string>`
@@ -299,7 +312,7 @@ void PnpPluginPageDialog::on_script_message(wxWebViewEvent &evt)
     }
 
     // Re-verify audit before invoking Wasm (P3.7).
-    PnpPluginRecord live = pnp_inspect_plugin_bundle(m_plugin.bundle_dir, m_plugin.source);
+    PnpPluginRecord live = pnp_inspect_plugin_bundle(m_plugin.bundle_dir, m_plugin.source, backend_probe());
     if (!live.is_runnable()) {
         resolve_js_call(call_id, false,
                         "plugin refused (" + std::string(pnp_plugin_status_label(live.status)) +
@@ -336,148 +349,438 @@ void PnpPluginPageDialog::resolve_js_call(long long          call_id,
 }
 
 // ---------------------------------------------------------------------------
-// PnpPluginDialog
+// PnpPluginDialog — unified Module & Plugin Manager
 // ---------------------------------------------------------------------------
 
 PnpPluginDialog::PnpPluginDialog(wxWindow *parent)
     : wxDialog(parent,
                wxID_ANY,
-               _L("Plugins (Wasm)"),
+               _L("Module & Plugin Manager"),
                wxDefaultPosition,
-               wxSize(820, 520),
+               wxSize(980, 680),
                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
 {
     auto *root = new wxBoxSizer(wxVERTICAL);
 
     auto *header = new wxStaticText(
         this, wxID_ANY,
-        _L("Installed Wasm plugins (SHA-256 audited) and modules discovered on SLICER_MODULE_PATH."));
+        _L("Manage integrated/external modules, audited Wasm plugin bundles, and role claim holders. Apply re-probes the backend and reloads settings live."));
     root->Add(header, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
 
-    m_list = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxSize(-1, 220),
-                            wxLC_REPORT | wxLC_SINGLE_SEL | wxBORDER_SUNKEN);
-    m_list->InsertColumn(0, _L("Plugin"), wxLIST_FORMAT_LEFT, 190);
-    m_list->InsertColumn(1, _L("Version"), wxLIST_FORMAT_LEFT, 70);
-    m_list->InsertColumn(2, _L("Stage"), wxLIST_FORMAT_LEFT, 190);
-    m_list->InsertColumn(3, _L("Status"), wxLIST_FORMAT_LEFT, 95);
-    m_list->InsertColumn(4, _L("Source"), wxLIST_FORMAT_LEFT, 95);
-    m_list->InsertColumn(5, _L("Pages"), wxLIST_FORMAT_LEFT, 130);
-    root->Add(m_list, 1, wxEXPAND | wxALL, 12);
+    m_notebook = new wxNotebook(this, wxID_ANY);
 
-    m_details = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(-1, 115),
-                               wxTE_MULTILINE | wxTE_READONLY | wxBORDER_SUNKEN);
-    root->Add(m_details, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    // ---- Page 1: Installed Modules & Plugins --------------------------------
+    auto *modules_page = new wxPanel(m_notebook);
+    auto *modules_sizer = new wxBoxSizer(wxVERTICAL);
+
+    m_module_list = new wxCheckListBox(modules_page, wxID_ANY, wxDefaultPosition, wxSize(-1, 260));
+    modules_sizer->Add(m_module_list, 1, wxEXPAND | wxALL, 8);
+
+    m_module_details = new wxTextCtrl(modules_page, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                                      wxSize(-1, 150), wxTE_MULTILINE | wxTE_READONLY | wxBORDER_SUNKEN);
+    modules_sizer->Add(m_module_details, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    auto *module_btn_row = new wxBoxSizer(wxHORIZONTAL);
+    m_btn_install   = new wxButton(modules_page, wxID_ANY, _L("Install from Folder..."));
+    m_btn_uninstall = new wxButton(modules_page, wxID_ANY, _L("Uninstall"));
+    m_btn_open_page = new wxButton(modules_page, wxID_ANY, _L("Open Page..."));
+    m_btn_refresh   = new wxButton(modules_page, wxID_ANY, _L("Refresh"));
+    module_btn_row->Add(m_btn_install, 0, wxRIGHT, 6);
+    module_btn_row->Add(m_btn_uninstall, 0, wxRIGHT, 6);
+    module_btn_row->Add(m_btn_open_page, 0, wxRIGHT, 6);
+    module_btn_row->Add(m_btn_refresh, 0, wxRIGHT, 6);
+    modules_sizer->Add(module_btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    modules_page->SetSizer(modules_sizer);
+    m_notebook->AddPage(modules_page, _L("Installed Modules & Plugins"), true);
+
+    // ---- Page 2: Role Claim Holders -----------------------------------------
+    auto *claims_page = new wxPanel(m_notebook);
+    auto *claims_sizer = new wxBoxSizer(wxVERTICAL);
+
+    m_claim_list = new wxListCtrl(claims_page, wxID_ANY, wxDefaultPosition, wxSize(-1, 240),
+                                  wxLC_REPORT | wxLC_SINGLE_SEL | wxBORDER_SUNKEN);
+    m_claim_list->InsertColumn(0, _L("Claim"), wxLIST_FORMAT_LEFT, 170);
+    m_claim_list->InsertColumn(1, _L("Role"), wxLIST_FORMAT_LEFT, 150);
+    m_claim_list->InsertColumn(2, _L("Default Holder"), wxLIST_FORMAT_LEFT, 160);
+    m_claim_list->InsertColumn(3, _L("Current Holder"), wxLIST_FORMAT_LEFT, 160);
+    m_claim_list->InsertColumn(4, _L("Candidates"), wxLIST_FORMAT_LEFT, 240);
+    claims_sizer->Add(m_claim_list, 1, wxEXPAND | wxALL, 8);
+
+    auto *claim_pick_row = new wxBoxSizer(wxHORIZONTAL);
+    m_claim_label = new wxStaticText(claims_page, wxID_ANY, _L("Select a role claim to change its holder."));
+    claim_pick_row->Add(m_claim_label, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    m_claim_choice = new wxChoice(claims_page, wxID_ANY);
+    claim_pick_row->Add(m_claim_choice, 0, wxALIGN_CENTER_VERTICAL);
+    claims_sizer->Add(claim_pick_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    m_claim_details = new wxTextCtrl(claims_page, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                                     wxSize(-1, 110), wxTE_MULTILINE | wxTE_READONLY | wxBORDER_SUNKEN);
+    claims_sizer->Add(m_claim_details, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    claims_page->SetSizer(claims_sizer);
+    m_notebook->AddPage(claims_page, _L("Role Claim Holders"), false);
+
+    root->Add(m_notebook, 1, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 12);
 
     m_status_bar = new wxStaticText(this, wxID_ANY, wxEmptyString);
-    root->Add(m_status_bar, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    root->Add(m_status_bar, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, 8);
 
     auto *btn_row = new wxBoxSizer(wxHORIZONTAL);
-    m_btn_install   = new wxButton(this, wxID_ANY, _L("Install from Folder..."));
-    m_btn_uninstall = new wxButton(this, wxID_ANY, _L("Uninstall"));
-    m_btn_open_page = new wxButton(this, wxID_ANY, _L("Open Page..."));
-    m_btn_refresh   = new wxButton(this, wxID_ANY, _L("Refresh"));
+    m_btn_apply = new wxButton(this, wxID_ANY, _L("Apply & Reload"));
     auto *btn_close = new wxButton(this, wxID_CLOSE, _L("Close"));
-
-    btn_row->Add(m_btn_install, 0, wxRIGHT, 6);
-    btn_row->Add(m_btn_uninstall, 0, wxRIGHT, 6);
-    btn_row->Add(m_btn_open_page, 0, wxRIGHT, 6);
-    btn_row->Add(m_btn_refresh, 0, wxRIGHT, 6);
+    btn_row->Add(m_btn_apply, 0, wxRIGHT, 8);
     btn_row->AddStretchSpacer();
     btn_row->Add(btn_close, 0);
     root->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
 
-    m_list->Bind(wxEVT_LIST_ITEM_SELECTED, &PnpPluginDialog::on_item_selected, this);
-    m_list->Bind(wxEVT_LIST_ITEM_ACTIVATED, &PnpPluginDialog::on_item_activated, this);
+    m_module_list->Bind(wxEVT_LISTBOX, &PnpPluginDialog::on_module_selected, this);
+    m_module_list->Bind(wxEVT_CHECKLISTBOX, &PnpPluginDialog::on_module_toggled, this);
+    m_module_list->Bind(wxEVT_LISTBOX_DCLICK, &PnpPluginDialog::on_module_activated, this);
+    m_claim_list->Bind(wxEVT_LIST_ITEM_SELECTED, &PnpPluginDialog::on_claim_selected, this);
+    m_claim_choice->Bind(wxEVT_CHOICE, &PnpPluginDialog::on_claim_holder_changed, this);
     m_btn_install->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_install, this);
     m_btn_uninstall->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_uninstall, this);
     m_btn_open_page->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_open_page, this);
     m_btn_refresh->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_refresh, this);
+    m_btn_apply->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_apply, this);
     btn_close->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { EndModal(wxID_CLOSE); });
 
     SetSizer(root);
     CentreOnParent();
+
+    m_state = m_pending = pnp_lifecycle_state();
+    refresh_all();
+}
+
+void PnpPluginDialog::refresh_all()
+{
     refresh_plugins();
+    refresh_catalog();
+    refresh_module_list();
+    refresh_claim_list();
+
+    size_t integrated = 0, external = 0;
+    for (const auto &m : m_catalog.modules) {
+        if (m.is_integrated())
+            ++ integrated;
+        else
+            ++ external;
+    }
+    m_status_bar->SetLabel(wxString::Format(
+        _L("Modules: %zu integrated, %zu external; %zu local bundle(s); %zu claim(s)  —  plugins dir: %s"),
+        integrated, external, m_plugins.size(), m_catalog.claims.size(),
+        wxString::FromUTF8(pnp_default_plugins_root().string())));
 }
 
 void PnpPluginDialog::refresh_plugins()
 {
-    m_plugins = pnp_discover_plugins(pnp_default_plugins_root());
-    m_list->DeleteAllItems();
+    m_plugins = pnp_discover_plugins(pnp_default_plugins_root(), {}, backend_probe());
+}
 
-    for (size_t i = 0; i < m_plugins.size(); ++i) {
-        const auto &p = m_plugins[i];
-        std::string label = p.display_name.empty()
-                                ? (p.id.empty() ? p.bundle_dir.filename().string() : p.id)
-                                : p.display_name;
-        long idx = m_list->InsertItem(static_cast<long>(i), wxString::FromUTF8(label));
-        m_list->SetItem(idx, 1, wxString::FromUTF8(p.version));
-        m_list->SetItem(idx, 2, wxString::FromUTF8(p.stage));
-        m_list->SetItem(idx, 3, wxString::FromUTF8(pnp_plugin_status_label(p.status)));
-        m_list->SetItem(idx, 4, wxString::FromUTF8(pnp_plugin_source_label(p.source)));
+void PnpPluginDialog::refresh_catalog()
+{
+    const std::string &schema_json = PnpBackend::get().schema_json();
+    if (!schema_json.empty()) {
+        const nlohmann::json doc = nlohmann::json::parse(schema_json, nullptr, false);
+        if (!doc.is_discarded())
+            m_catalog = pnp_module_catalog_from_json(doc);
+        else
+            m_catalog = PnpModuleCatalog{};
+    } else {
+        m_catalog = PnpModuleCatalog{};
+    }
+    pnp_catalog_apply_disabled_modules(m_catalog, m_state.disabled_modules);
+}
 
-        std::string pages_str;
-        for (size_t j = 0; j < p.pages.size(); ++j) {
-            if (j > 0)
-                pages_str += ", ";
-            pages_str += p.pages[j].title;
-        }
-        m_list->SetItem(idx, 5, wxString::FromUTF8(pages_str));
+void PnpPluginDialog::refresh_module_list()
+{
+    m_module_rows.clear();
+    m_module_list->Clear();
+
+    auto plugin_index_for = [this](const std::string &id) -> int {
+        for (size_t i = 0; i < m_plugins.size(); ++ i)
+            if (m_plugins[i].id == id)
+                return static_cast<int>(i);
+        return -1;
+    };
+
+    for (size_t i = 0; i < m_catalog.modules.size(); ++ i) {
+        const PnpModuleCatalogEntry &entry = m_catalog.modules[i];
+        ModuleRow row;
+        row.id                = entry.id;
+        row.catalog_idx       = static_cast<int>(i);
+        row.plugin_idx        = plugin_index_for(entry.id);
+        row.toggleable        = entry.toggleable;
+        row.enabled_by_default = entry.enabled_by_default;
+        m_module_rows.push_back(row);
+
+        std::string label = entry.label();
+        if (!entry.id.empty() && entry.label() != entry.id)
+            label += " (" + entry.id + ")";
+        label += "  [" + (entry.provenance.empty() ? "unknown" : entry.provenance) + "]";
+        if (!entry.stage.empty())
+            label += "  " + entry.stage;
+        if (!entry.version.empty())
+            label += "  v" + entry.version;
+        label += entry.enabled ? "  — enabled" : "  — disabled";
+        m_module_list->Append(wxString::FromUTF8(label));
+        const int idx = static_cast<int>(m_module_list->GetCount()) - 1;
+        m_module_list->Check(static_cast<unsigned int>(idx), entry.enabled);
     }
 
-    if (!m_plugins.empty())
-        m_list->SetItemState(0, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
+    // Local bundles the backend catalog did not advertise (invalid/modified
+    // bundles, or an older backend without modules[]): show them so the user
+    // can see diagnostics and uninstall/replace them.
+    for (size_t i = 0; i < m_plugins.size(); ++ i) {
+        const PnpPluginRecord &rec = m_plugins[i];
+        if (!rec.id.empty() && m_catalog.find_module(rec.id) != nullptr)
+            continue;
+        ModuleRow row;
+        row.id          = rec.id.empty() ? rec.bundle_dir.filename().string() : rec.id;
+        row.plugin_idx  = static_cast<int>(i);
+        row.toggleable  = false;
+        m_module_rows.push_back(row);
 
-    m_status_bar->SetLabel(wxString::Format(
-        _L("Plugins directory: %s  (%zu discovered)"),
-        wxString::FromUTF8(pnp_default_plugins_root().string()),
-        m_plugins.size()));
+        std::string label = rec.display_name.empty() ? row.id : rec.display_name;
+        label += "  [" + std::string(pnp_plugin_source_label(rec.source)) + "/" +
+                 std::string(pnp_plugin_status_label(rec.status)) + "]";
+        if (!rec.diagnostic.empty())
+            label += "  — " + rec.diagnostic;
+        m_module_list->Append(wxString::FromUTF8(label));
+        m_module_list->Check(static_cast<unsigned int>(m_module_list->GetCount() - 1), false);
+    }
+
+    if (!m_module_rows.empty())
+        m_module_list->SetSelection(0);
     update_selection_details();
+}
+
+void PnpPluginDialog::refresh_claim_list()
+{
+    m_claim_list->DeleteAllItems();
+    for (size_t i = 0; i < m_catalog.claims.size(); ++ i) {
+        const PnpClaimCatalogEntry &claim = m_catalog.claims[i];
+        const auto override_it = m_pending.claim_holders.find(claim.claim_id);
+        const std::string current = override_it != m_pending.claim_holders.end()
+                                        ? override_it->second
+                                        : claim.default_holder;
+        long idx = m_claim_list->InsertItem(static_cast<long>(i), wxString::FromUTF8(claim.claim_id));
+        m_claim_list->SetItem(idx, 1, wxString::FromUTF8(claim.display_name));
+        m_claim_list->SetItem(idx, 2, wxString::FromUTF8(claim.default_holder));
+        m_claim_list->SetItem(idx, 3, wxString::FromUTF8(current));
+        std::string candidates;
+        for (size_t j = 0; j < claim.candidates.size(); ++ j) {
+            if (j > 0)
+                candidates += ", ";
+            candidates += claim.candidates[j];
+        }
+        m_claim_list->SetItem(idx, 4, wxString::FromUTF8(candidates));
+    }
+    if (!m_catalog.claims.empty())
+        m_claim_list->SetItemState(0, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
+    refresh_claim_choice();
+}
+
+const PnpClaimCatalogEntry *PnpPluginDialog::selected_claim() const
+{
+    long sel = m_claim_list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+    if (sel < 0 || static_cast<size_t>(sel) >= m_catalog.claims.size())
+        return nullptr;
+    return &m_catalog.claims[static_cast<size_t>(sel)];
+}
+
+void PnpPluginDialog::refresh_claim_choice()
+{
+    m_claim_choice->Clear();
+    const PnpClaimCatalogEntry *claim = selected_claim();
+    if (claim == nullptr) {
+        m_claim_label->SetLabel(_L("No selectable role claims reported by the backend."));
+        m_claim_choice->Enable(false);
+        m_claim_details->SetValue(_L("The backend Module Catalog did not advertise any claims[] entries."));
+        return;
+    }
+
+    const auto override_it = m_pending.claim_holders.find(claim->claim_id);
+    const std::string current = override_it != m_pending.claim_holders.end()
+                                    ? override_it->second
+                                    : claim->default_holder;
+    int found = -1;
+    for (size_t i = 0; i < claim->candidates.size(); ++ i) {
+        m_claim_choice->Append(wxString::FromUTF8(claim->candidates[i]));
+        if (claim->candidates[i] == current)
+            found = static_cast<int>(i);
+    }
+    if (found >= 0)
+        m_claim_choice->SetSelection(found);
+    m_claim_choice->Enable(claim->selectable && !claim->candidates.empty());
+    m_claim_label->SetLabel(wxString::Format(
+        _L("Holder for %s (%s) — default: %s"),
+        wxString::FromUTF8(claim->display_name.empty() ? claim->claim_id : claim->display_name),
+        wxString::FromUTF8(claim->claim_id),
+        wxString::FromUTF8(claim->default_holder)));
+
+    std::ostringstream oss;
+    oss << "Claim: " << claim->claim_id << "\n";
+    oss << "Display name: " << claim->display_name << "\n";
+    oss << "Default holder: " << claim->default_holder << "\n";
+    oss << "Current holder: " << current << "\n";
+    oss << "Selectable: " << (claim->selectable ? "yes" : "no")
+        << "   Region overridable: " << (claim->region_overridable ? "yes" : "no") << "\n";
+    oss << "Candidates: ";
+    for (size_t i = 0; i < claim->candidates.size(); ++ i) {
+        if (i > 0)
+            oss << ", ";
+        oss << claim->candidates[i];
+    }
+    m_claim_details->SetValue(wxString::FromUTF8(oss.str()));
 }
 
 const PnpPluginRecord *PnpPluginDialog::selected_plugin() const
 {
-    long sel = m_list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
-    if (sel < 0 || static_cast<size_t>(sel) >= m_plugins.size())
+    const ModuleRow *row = selected_module_row();
+    if (row == nullptr || row->plugin_idx < 0 ||
+        static_cast<size_t>(row->plugin_idx) >= m_plugins.size())
         return nullptr;
-    return &m_plugins[static_cast<size_t>(sel)];
+    return &m_plugins[static_cast<size_t>(row->plugin_idx)];
+}
+
+const PnpPluginDialog::ModuleRow *PnpPluginDialog::selected_module_row() const
+{
+    int sel = m_module_list->GetSelection();
+    if (sel < 0 || static_cast<size_t>(sel) >= m_module_rows.size())
+        return nullptr;
+    return &m_module_rows[static_cast<size_t>(sel)];
+}
+
+PnpPluginDialog::ModuleRow *PnpPluginDialog::module_row_for_id(const std::string &id)
+{
+    for (auto &row : m_module_rows)
+        if (row.id == id)
+            return &row;
+    return nullptr;
 }
 
 void PnpPluginDialog::update_selection_details()
 {
-    const PnpPluginRecord *p = selected_plugin();
-    if (p == nullptr) {
-        m_details->SetValue(_L("No plugin selected. Click \"Install from Folder...\" to install a Wasm plugin bundle."));
-        m_btn_uninstall->Enable(false);
-        m_btn_open_page->Enable(false);
+    const ModuleRow *row = selected_module_row();
+    const PnpPluginRecord *plugin = selected_plugin();
+    if (row == nullptr) {
+        m_module_details->SetValue(_L("No module selected."));
+        if (m_btn_uninstall != nullptr)
+            m_btn_uninstall->Enable(false);
+        if (m_btn_open_page != nullptr)
+            m_btn_open_page->Enable(false);
         return;
     }
 
     std::ostringstream oss;
-    oss << "ID: " << (p->id.empty() ? "(unknown)" : p->id)
-        << "   Version: " << (p->version.empty() ? "(unknown)" : p->version)
-        << "   Stage: " << (p->stage.empty() ? "(missing)" : p->stage) << "\n";
-    oss << "Status: " << pnp_plugin_status_label(p->status)
-        << "   Source: " << pnp_plugin_source_label(p->source) << "\n";
-    oss << "Path: " << p->bundle_dir.string() << "\n";
-    if (!p->description.empty())
-        oss << "Description: " << p->description << "\n";
-    if (!p->diagnostic.empty())
-        oss << "Diagnostic (REFUSED): " << p->diagnostic << "\n";
+    oss << "ID: " << row->id << "\n";
+    if (row->catalog_idx >= 0 && static_cast<size_t>(row->catalog_idx) < m_catalog.modules.size()) {
+        const PnpModuleCatalogEntry &entry = m_catalog.modules[static_cast<size_t>(row->catalog_idx)];
+        oss << "Name: " << entry.label() << "\n";
+        oss << "Version: " << (entry.version.empty() ? "(unknown)" : entry.version)
+            << "   Stage: " << (entry.stage.empty() ? "(missing)" : entry.stage) << "\n";
+        oss << "Provenance: " << (entry.provenance.empty() ? "(unknown)" : entry.provenance)
+            << "   Enabled: " << (entry.enabled ? "yes" : "no")
+            << "   Toggleable: " << (entry.toggleable ? "yes" : "no")
+            << "   Enabled by default: " << (entry.enabled_by_default ? "yes" : "no") << "\n";
+        if (!entry.claims.empty()) {
+            oss << "Claims: ";
+            for (size_t i = 0; i < entry.claims.size(); ++ i)
+                oss << (i ? ", " : "") << entry.claims[i];
+            oss << "\n";
+        }
+        if (!entry.requires_claims.empty()) {
+            oss << "Requires claims: ";
+            for (size_t i = 0; i < entry.requires_claims.size(); ++ i)
+                oss << (i ? ", " : "") << entry.requires_claims[i];
+            oss << "\n";
+        }
+        if (!entry.pages.empty()) {
+            oss << "Pages: ";
+            for (size_t i = 0; i < entry.pages.size(); ++ i)
+                oss << (i ? ", " : "") << entry.pages[i].title << " (" << entry.pages[i].name << ")";
+            oss << "\n";
+        }
+        if (!entry.description.empty())
+            oss << "Description: " << entry.description << "\n";
+        if (!entry.author.empty() || !entry.license.empty())
+            oss << "Author: " << entry.author << "   License: " << entry.license << "\n";
+    }
 
-    m_details->SetValue(wxString::FromUTF8(oss.str()));
-    m_btn_uninstall->Enable(p->source == PnpPluginSource::Installed);
-    m_btn_open_page->Enable(p->is_runnable() && !p->pages.empty());
+    if (plugin != nullptr) {
+        oss << "Bundle: " << plugin->bundle_dir.string() << "\n";
+        oss << "Source: " << pnp_plugin_source_label(plugin->source)
+            << "   Status: " << pnp_plugin_status_label(plugin->status) << "\n";
+        if (!plugin->diagnostic.empty())
+            oss << "Diagnostic (REFUSED): " << plugin->diagnostic << "\n";
+    } else if (row->catalog_idx >= 0) {
+        oss << "Bundle: integrated module (no external plugin directory)\n";
+    }
+
+    m_module_details->SetValue(wxString::FromUTF8(oss.str()));
+    m_btn_uninstall->Enable(plugin != nullptr && plugin->source == PnpPluginSource::Installed);
+    m_btn_open_page->Enable(plugin != nullptr && plugin->is_runnable() && !plugin->pages.empty());
 }
 
-void PnpPluginDialog::on_item_selected(wxListEvent &)
+void PnpPluginDialog::on_module_selected(wxCommandEvent &)
 {
     update_selection_details();
 }
 
-void PnpPluginDialog::on_item_activated(wxListEvent &)
+void PnpPluginDialog::on_module_activated(wxCommandEvent &)
 {
     wxCommandEvent dummy;
     on_open_page(dummy);
+}
+
+void PnpPluginDialog::on_module_toggled(wxCommandEvent &evt)
+{
+    const int idx = evt.GetInt();
+    if (idx < 0 || static_cast<size_t>(idx) >= m_module_rows.size())
+        return;
+    const ModuleRow &row = m_module_rows[static_cast<size_t>(idx)];
+    if (row.catalog_idx < 0)
+        return;
+    const bool checked = m_module_list->IsChecked(static_cast<unsigned int>(idx));
+
+    auto &disabled = m_pending.disabled_modules;
+    disabled.erase(std::remove(disabled.begin(), disabled.end(), row.id), disabled.end());
+    if (!checked) {
+        disabled.push_back(row.id);
+        m_status_bar->SetLabel(wxString::Format(
+            _L("Pending: disable %s (click Apply & Reload to apply live)."), wxString::FromUTF8(row.id)));
+    } else {
+        m_status_bar->SetLabel(wxString::Format(
+            _L("Pending: enable %s (click Apply & Reload to apply live)."), wxString::FromUTF8(row.id)));
+    }
+    update_selection_details();
+}
+
+void PnpPluginDialog::on_claim_selected(wxListEvent &)
+{
+    refresh_claim_choice();
+}
+
+void PnpPluginDialog::on_claim_holder_changed(wxCommandEvent &)
+{
+    const PnpClaimCatalogEntry *claim = selected_claim();
+    if (claim == nullptr)
+        return;
+    const int sel = m_claim_choice->GetSelection();
+    if (sel < 0 || static_cast<size_t>(sel) >= claim->candidates.size())
+        return;
+    const std::string chosen = claim->candidates[static_cast<size_t>(sel)];
+    if (chosen == claim->default_holder)
+        m_pending.claim_holders.erase(claim->claim_id);
+    else
+        m_pending.claim_holders[claim->claim_id] = chosen;
+
+    long item = m_claim_list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+    if (item >= 0)
+        m_claim_list->SetItem(item, 3, wxString::FromUTF8(chosen));
+    m_status_bar->SetLabel(wxString::Format(
+        _L("Pending: %s holder = %s (click Apply & Reload to apply live)."),
+        wxString::FromUTF8(claim->claim_id), wxString::FromUTF8(chosen)));
 }
 
 void PnpPluginDialog::on_install(wxCommandEvent &)
@@ -490,15 +793,19 @@ void PnpPluginDialog::on_install(wxCommandEvent &)
     fs::path        source_dir(dlg.GetPath().ToUTF8().data());
     PnpPluginRecord installed;
     std::string     err;
-    if (!pnp_install_plugin_bundle(source_dir, pnp_default_plugins_root(), installed, err)) {
+    if (!pnp_install_plugin_bundle(source_dir, pnp_default_plugins_root(), installed, err, backend_probe())) {
         wxMessageBox(wxString::FromUTF8("Plugin installation refused:\n\n" + err),
                      _L("Plugin Install Refused"), wxOK | wxICON_ERROR, this);
         return;
     }
 
-    refresh_plugins();
+    // Live reload: the new bundle is now in the probe's --module-dir list, so
+    // its schema keys/catalog register, presets backfill, and tabs rebuild.
+    pnp_live_reload(nullptr, true, true);
+    m_state = m_pending = pnp_lifecycle_state();
+    refresh_all();
     m_status_bar->SetLabel(wxString::Format(
-        _L("Installed '%s' (%s) — SHA-256 audit recorded."),
+        _L("Installed '%s' (%s) — SHA-256 audit recorded and settings reloaded live."),
         wxString::FromUTF8(installed.display_name),
         wxString::FromUTF8(installed.version)));
 }
@@ -506,24 +813,39 @@ void PnpPluginDialog::on_install(wxCommandEvent &)
 void PnpPluginDialog::on_uninstall(wxCommandEvent &)
 {
     const PnpPluginRecord *p = selected_plugin();
-    if (p == nullptr || p->source != PnpPluginSource::Installed)
+    if (p == nullptr || p->source != PnpPluginSource::Installed) {
+        wxMessageBox(_L("Select an installed external module to uninstall."),
+                     _L("Module & Plugin Manager"), wxOK | wxICON_INFORMATION, this);
         return;
+    }
 
+    // Copy paths before the reload mutates m_plugins.
+    const fs::path bundle_dir = p->bundle_dir;
+    const std::string name    = p->display_name.empty() ? p->id : p->display_name;
     std::string err;
-    if (!pnp_uninstall_plugin_bundle(p->bundle_dir, pnp_default_plugins_root(), err)) {
+    if (!pnp_uninstall_plugin_bundle(bundle_dir, pnp_default_plugins_root(), err)) {
         wxMessageBox(wxString::FromUTF8("Uninstall failed:\n\n" + err),
                      _L("Plugin Uninstall Error"), wxOK | wxICON_ERROR, this);
         return;
     }
-    refresh_plugins();
+
+    // Live reload drops the uninstalled module from the probe; its keys are
+    // deactivated and user edits snapshotted into pnp_unknown_config carriers.
+    pnp_live_reload(nullptr, true, true);
+    m_state = m_pending = pnp_lifecycle_state();
+    refresh_all();
+    m_status_bar->SetLabel(wxString::Format(
+        _L("Uninstalled '%s' — schema and settings reloaded live."), wxString::FromUTF8(name)));
 }
 
 void PnpPluginDialog::on_open_page(wxCommandEvent &)
 {
     const PnpPluginRecord *p = selected_plugin();
-    if (p == nullptr)
+    if (p == nullptr) {
+        wxMessageBox(_L("This module has no external plugin page bundle selected."),
+                     _L("Module & Plugin Manager"), wxOK | wxICON_INFORMATION, this);
         return;
-
+    }
     if (!p->is_runnable()) {
         wxMessageBox(wxString::FromUTF8(
                          "This plugin cannot be opened because its audit status is " +
@@ -532,7 +854,6 @@ void PnpPluginDialog::on_open_page(wxCommandEvent &)
                      _L("Plugin Refused"), wxOK | wxICON_ERROR, this);
         return;
     }
-
     if (p->pages.empty())
         return;
 
@@ -554,7 +875,38 @@ void PnpPluginDialog::on_open_page(wxCommandEvent &)
 
 void PnpPluginDialog::on_refresh(wxCommandEvent &)
 {
-    refresh_plugins();
+    pnp_live_reload(nullptr, true, true);
+    m_state = m_pending = pnp_lifecycle_state();
+    refresh_all();
+    m_status_bar->SetLabel(_L("Refreshed: re-probed backend module catalog and reloaded settings."));
+}
+
+void PnpPluginDialog::on_apply(wxCommandEvent &)
+{
+    PnpLifecycleState next = m_pending;
+
+    // Rebuild the disabled list from the checkboxes, preserving disabled ids
+    // for modules that are not currently loaded (e.g. temporarily uninstalled).
+    std::set<std::string> disabled(next.disabled_modules.begin(), next.disabled_modules.end());
+    for (size_t i = 0; i < m_module_rows.size(); ++ i) {
+        const ModuleRow &row = m_module_rows[i];
+        if (row.catalog_idx < 0)
+            continue;
+        if (m_module_list->IsChecked(static_cast<unsigned int>(i)))
+            disabled.erase(row.id);
+        else
+            disabled.insert(row.id);
+    }
+    next.disabled_modules.assign(disabled.begin(), disabled.end());
+    m_pending = next;
+
+    const PnpLiveReloadReport report = pnp_live_reload(&m_pending, true, true);
+    m_state = m_pending = pnp_lifecycle_state();
+    refresh_all();
+    m_status_bar->SetLabel(wxString::Format(
+        _L("Applied live: %zu key(s) added, %zu re-activated, %zu deactivated; %zu preset value(s) preserved/restored."),
+        report.sync.added, report.sync.activated_keys.size(), report.sync.deactivated_keys.size(),
+        report.presets_migrated + report.carriers_migrated));
 }
 
 } // namespace GUI

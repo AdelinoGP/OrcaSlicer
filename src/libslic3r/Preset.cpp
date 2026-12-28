@@ -1557,6 +1557,13 @@ const std::vector<std::string>& Preset::sla_print_options()      { return s_Pres
 const std::vector<std::string>& Preset::sla_material_options()   { return s_Preset_sla_material_options; }
 const std::vector<std::string>& Preset::sla_printer_options()    { return s_Preset_sla_printer_options; }
 
+namespace {
+// Bumped whenever append_pnp_options() appends keys so printer_options() can
+// rebuild its combined list on the next call instead of memoising the first
+// call's snapshot forever (ticket 09 live reload).
+unsigned s_printer_options_generation = 0;
+} // namespace
+
 void Preset::append_pnp_options(PnpPresetScope scope, const std::vector<std::string> &keys)
 {
     if (keys.empty())
@@ -1567,17 +1574,28 @@ void Preset::append_pnp_options(PnpPresetScope scope, const std::vector<std::str
     case PnpPresetScope::Print:
     default:                       append(s_Preset_print_options,    keys); break;
     }
+    ++ s_printer_options_generation;
 }
 
 const std::vector<std::string>& Preset::printer_options()
 {
-    static std::vector<std::string> s_opts = [](){
-        std::vector<std::string> opts = s_Preset_printer_options;
-        append(opts, s_Preset_machine_limits_options);
-        append(opts, Preset::nozzle_options());
-        return opts;
-    }();
+    static std::vector<std::string> s_opts;
+    static unsigned                 s_cached_generation = ~0u;
+    if (s_cached_generation != s_printer_options_generation) {
+        s_opts = s_Preset_printer_options;
+        append(s_opts, s_Preset_machine_limits_options);
+        append(s_opts, Preset::nozzle_options());
+        s_cached_generation = s_printer_options_generation;
+    }
     return s_opts;
+}
+
+void PresetCollection::visit_presets(const std::function<void(Preset &)> &visitor)
+{
+    for (Preset &preset : m_presets)
+        visitor(preset);
+    visitor(m_edited_preset);
+    visitor(m_saved_preset);
 }
 
 PresetCollection::PresetCollection(Preset::Type type, const std::vector<std::string> &keys, const Slic3r::StaticPrintConfig &defaults, const std::string &default_name) :

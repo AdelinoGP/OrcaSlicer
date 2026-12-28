@@ -1365,7 +1365,8 @@ target("pnp_config_translator_tests")
               "tests/pnp/test_pnp_preserved_rows.cpp",
               "tests/pnp/pnp_test_nanosvg_impl.cpp",
               "src/slic3r/GUI/PnpConfigTranslator.cpp",
-              "src/slic3r/GUI/PnpConfigKeys.cpp")
+              "src/slic3r/GUI/PnpConfigKeys.cpp",
+              "src/slic3r/GUI/PnpModuleCatalog.cpp")
     add_rules("pnp.test", "pnp.conan.dlls")
     add_deps("libslic3r", "Catch2WithMain")
     add_includedirs("src", "src/slic3r/GUI", "deps_src")
@@ -1388,6 +1389,7 @@ target("pnp_runtime_tests")
               "src/slic3r/GUI/PnpConfigWarningsLog.cpp",
               "src/slic3r/GUI/PnpModelSidecar.cpp",
               "src/slic3r/GUI/PnpPluginManager.cpp",
+              "src/slic3r/GUI/PnpModuleCatalog.cpp",
               "src/slic3r/GUI/PnpScadRunner.cpp",
               -- the sidecar merge guards the merged config through the pure
               -- translator (schema guard); no GUI code is pulled in by it

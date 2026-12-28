@@ -107,10 +107,11 @@ std::vector<PnpDeadTarget> dead_curated_targets(
 // because a probed translate()'s identity pass would emit the whole universe.
 std::vector<PnpDeadTarget> dead_curated_targets(const PnpKeyUniverse& universe);
 
-// Install the universe for the process. Called once at startup after the probe,
-// beside the ticket-02 key registration. Unlike that registry this is not
-// sealed: it is read-only data with no ordinal or preset consequences, so
-// re-installing it is harmless and lets tests drive a fixture universe.
+// Install the universe for the process. Called at startup after the probe and
+// again by the live-reload coordinator whenever modules are installed,
+// disabled, enabled or uninstalled. Unlike the key registry old seal this is
+// read-only data with no ordinal or preset consequences, so re-installing it is
+// harmless and lets tests drive a fixture universe.
 void           set_pnp_key_universe(PnpKeyUniverse universe);
 // False until set_pnp_key_universe() runs — the fork has not probed, so it has
 // no evidence about what pnp binds.

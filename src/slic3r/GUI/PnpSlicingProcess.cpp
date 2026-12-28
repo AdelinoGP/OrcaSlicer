@@ -12,6 +12,8 @@
 #include "PnpPluginManager.hpp"
 #include "PnpProgress.hpp"
 #include "PnpConfigTranslator.hpp"
+#include "PnpModuleCatalog.hpp"
+#include "PnpModuleLifecycle.hpp"
 #include "PnpConfigWarningsLog.hpp"
 #include "NotificationManager.hpp"
 
@@ -310,6 +312,13 @@ bool PnpSlicingProcess::start()
 				NotificationType::CustomNotification,
 				NotificationManager::NotificationLevel::WarningNotificationLevel,
 				format_pnp_config_warning_message(user_warnings, pnp_warning_labels()));
+		}
+		// Ticket 09: inject the reserved generic lifecycle keys after the schema
+		// guard so the live Module & Plugin Manager selection reaches pnp_cli
+		// for this slice (fail-closed validation happens backend-side).
+		{
+			const PnpLifecycleState lifecycle = pnp_lifecycle_state();
+			pnp_lifecycle_write_config(lifecycle, translated.json);
 		}
 		// F14: hand pnp the requested thumbnail sizes/formats via the
 		// `thumbnails` passthrough key (Orca coString "XxY/EXT,..."; legacy

@@ -799,12 +799,12 @@ private:
 // 3mf, diff and undo work for them without a per-key fork edit. That requires
 // appending to this definition after the probe.
 //
-// The mutation is a *one-shot sealed seam*, not general mutability:
-// pnp_register_config_keys() may run exactly once, before the first
-// PresetBundle exists, and pnp_config_keys_sealed() is true forever after. The
-// key set is therefore fixed for the life of the process, which is what
-// by_serialization_key_ordinal (used by the in-memory undo/redo stack) and the
-// preset option lists assume. Nothing else may write to it.
+// The mutation is append-only (ticket 09): pnp_register_config_keys() /
+// pnp_sync_config_keys() may append newly discovered keys on the UI thread at
+// any point in the session, but never erase an entry, change an existing key's
+// ConfigOptionType or free an enum map. That preserves by_serialization_key_ordinal
+// (used by the in-memory undo/redo stack) and raw ConfigOptionEnumGeneric
+// pointers for the process lifetime. Nothing else may write to it.
 extern PrintConfigDef print_config_def;
 
 // Preset a pnp-declared key is persisted into. Getting this wrong round-trips
@@ -834,7 +834,8 @@ struct PnpConfigKeyDef
     // at comAdvanced.
     bool                        advanced { false };
     // coEnum only. Registration owns a stable enum_keys_map built from these;
-    // it must outlive the def, which the seal guarantees.
+    // it must outlive the def, which append-only registration guarantees (enum
+    // maps are never freed for the process lifetime).
     std::vector<std::string>    enum_values;
     bool                        has_min { false };
     bool                        has_max { false };
@@ -842,25 +843,49 @@ struct PnpConfigKeyDef
     double                      max { 0. };
 };
 
-// Append `keys` to print_config_def and to the matching preset option lists,
-// then seal the definition.
+// Append `keys` to print_config_def and to the matching preset option lists.
+// Append-only: an already-registered key is never re-typed or erased, and its
+// ConfigOptionDef slot (with its cereal serialization_key_ordinal and, for
+// enums, its owned enum_keys_map pointer) stays alive for the process so
+// undo/redo snapshots remain loadable (ticket 09).
 //
-// Must be called before the first PresetBundle is constructed: PresetBundle
-// materialises its default presets from print_config_def, and a key added
-// afterwards would exist in the definition but not in any preset.
-//
-// Returns the number of keys registered. Keys whose name already exists are
-// skipped (an Orca key of the same name is the identity-routing case and wins);
-// keys whose type could not be mapped are skipped. Calling this twice is a
-// programming error: it asserts in debug, and no-ops in release.
+// Returns the number of keys newly added by this call. Calling it again with
+// the same keys is a no-op returning 0. Keys whose name an Orca definition
+// already binds are skipped (name-identity wins), as are keys already owned by
+// this registry (existing metadata/type wins).
 size_t pnp_register_config_keys(const std::vector<PnpConfigKeyDef> &keys);
 
-// True once pnp_register_config_keys() has run. Paths that never probe (CLI
-// entry, headless 3mf load) leave this false and see the stock key set.
+// Live schema reconciliation (ticket 09): declares `keys` as the complete set
+// of config keys the currently active modules/host expose. New keys are
+// appended (never re-typed), previously registered keys missing from `keys`
+// are marked inactive (their ConfigOptionDef slots stay alive), and keys that
+// return are re-activated without touching their definitions. Returns what
+// changed so the caller can backfill/migrate live presets and carriers.
+struct PnpConfigKeySyncResult
+{
+    size_t                   added { 0 };
+    std::vector<std::string> added_keys;
+    std::vector<std::string> activated_keys;
+    std::vector<std::string> deactivated_keys;
+};
+PnpConfigKeySyncResult pnp_sync_config_keys(const std::vector<PnpConfigKeyDef> &keys);
+
+// True once a pnp schema registration/sync has run. Paths that never probe
+// (CLI entry, headless 3mf load) leave this false and see the stock key set;
+// a failed probe keeps it false so the degraded preserved-key page renders.
 bool   pnp_config_keys_sealed();
 
-// The keys pnp_register_config_keys() actually added, in registration order.
+// The keys pnp registration actually added, in append-only registration order.
 const std::vector<std::string>& pnp_registered_config_keys();
+
+// True when `key` was added by pnp registration (not an Orca built-in).
+bool   pnp_registered_config_key(const std::string &key);
+
+// The subset of registered keys currently declared by an active module/host.
+const std::vector<std::string>& pnp_active_config_keys();
+
+// True when `key` is registered by pnp and currently active.
+bool   pnp_config_key_is_active(const std::string &key);
 
 // One generated-PNP-page optgroup, as derived from the registered defs.
 struct PnpPageGroup
@@ -877,9 +902,11 @@ struct PnpPageGroup
 
 // Bucket the registered pnp keys into page optgroups: by the def's category
 // (the schema `group`), groups ordered by descending key count with
-// alphabetical ties, keys alphabetical inside each group. `skip_keys` are
-// excluded (the host-injected skip list). GUI-free so the layout stays
-// unit-testable; the caller decides what a group renders as.
+// alphabetical ties, keys alphabetical inside each group. Only currently
+// active keys are rendered; disabled/uninstalled module keys are hidden until
+// the module returns. `skip_keys` are excluded (the host-injected skip list).
+// GUI-free so the layout stays unit-testable; the caller decides what a group
+// renders as.
 std::vector<PnpPageGroup> pnp_page_groups(const std::vector<std::string> &skip_keys = {});
 
 // The preset a registered pnp key persists into, as declared on the wire.
@@ -887,6 +914,38 @@ std::vector<PnpPageGroup> pnp_page_groups(const std::vector<std::string> &skip_k
 // another scope must NOT: its value lives in another preset's config, and
 // reloading it there reads a nullptr option (SchemaBridgeMap ticket 12 crash).
 PnpPresetScope pnp_registered_key_scope(const std::string &key);
+
+class PresetCollection;
+class DynamicPrintConfig;
+
+// Live preset/carrier migration (ticket 09). All helpers are append-safe: they
+// only create options for keys already present in print_config_def.
+struct PnpPresetMigrationResult
+{
+    size_t hydrated { 0 };   // options created from the current def defaults
+    size_t migrated { 0 };   // carrier fragments restored into live configs
+};
+
+// Ensure `key` exists in `config` and migrate a matching entry from `carrier`
+// (JSON fragment as stored by ticket 03) into it; erases the carrier entry on
+// a successful deserialize. Used for both preset and project carriers.
+bool pnp_backfill_config_key(const std::string &key, DynamicPrintConfig &config,
+                             ConfigBase::t_unknown_config_values &carrier);
+
+// Snapshot a non-default value of `key` into `carrier` as a JSON fragment and
+// erase it from `config`, so a disabled/uninstalled module's user edits survive
+// losslessly while its ConfigOptionDef slot stays alive.
+bool pnp_snapshot_config_key(const std::string &key, DynamicPrintConfig &config,
+                             ConfigBase::t_unknown_config_values &carrier);
+
+// Run backfill/migration over every live preset of the collection whose type
+// matches each key's declared PnpPresetScope (stored presets + edited + saved).
+PnpPresetMigrationResult pnp_backfill_preset_collection(PresetCollection &collection,
+                                                        const std::vector<std::string> &keys);
+
+// Snapshot + erase the listed keys across every live preset of the collection.
+void pnp_snapshot_preset_collection(PresetCollection &collection,
+                                    const std::vector<std::string> &keys);
 
 class StaticPrintConfig;
 

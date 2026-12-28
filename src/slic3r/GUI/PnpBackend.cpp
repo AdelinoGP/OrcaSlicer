@@ -6,6 +6,7 @@
 #include "I18N.hpp"
 #include "PnpConfigTranslator.hpp"
 #include "PnpConfigWarningsLog.hpp"
+#include "PnpPluginManager.hpp"
 #include "PnpScadRunner.hpp"
 
 #include "libslic3r/AppConfig.hpp"
@@ -119,6 +120,13 @@ bool PnpBackend::run_probe()
     try {
         bp::ipstream out_stream;
         std::vector<std::string> args { "module", "config-schema", "--module-dir", m_module_dir.string() };
+        // PnpModularFrontendMap ticket 09: include every verified installed
+        // Wasm plugin bundle so their config keys, Module Catalog entries and
+        // claims register in probes, previews and the generated settings UI.
+        for (const auto &plugin_dir : pnp_active_installed_plugin_dirs(pnp_default_plugins_root())) {
+            args.push_back("--module-dir");
+            args.push_back(plugin_dir.string());
+        }
         bp::child    child(m_cli_path.string(), bp::args(args),
                            bp::std_out > out_stream, bp::std_err > bp::null, bp::std_in < bp::null,
 #ifdef _WIN32
@@ -225,6 +233,63 @@ void report_pnp_schema_drift()
         NotificationManager::NotificationLevel::ImportantNotificationLevel,
         format_pnp_dead_targets_message(
             dead, _u8L("This build's PNP translation table is out of date with pnp_cli: these settings no longer reach the backend:")));
+}
+
+// PnpModularFrontendMap ticket 09: probe a single plugin bundle directory via
+// the backend's own Module Catalog (`module config-schema` isolated to that
+// bundle) instead of a hand-rolled manifest parser / stage allowlist. The
+// backend validates the manifest, stage id and page declarations; the GUI
+// keeps its own `.pnp-audit.json` SHA-256 verification in PnpPluginManager.
+bool pnp_probe_bundle_catalog(const boost::filesystem::path &bundle_dir,
+                              std::string                   &out_schema_json,
+                              std::string                   &out_err)
+{
+    namespace bp = boost::process;
+    const PnpBackend &backend = PnpBackend::get();
+    if (! backend.available()) {
+        out_err = "pnp_cli backend is unavailable: " + backend.failure_reason();
+        return false;
+    }
+
+    std::vector<std::string> args {
+        "module", "config-schema",
+        "--no-default-module-paths",
+        "--no-integrated-modules",
+        "--module-dir", bundle_dir.string(),
+    };
+
+    try {
+        bp::ipstream out_stream;
+        bp::ipstream err_stream;
+        bp::child    child(backend.cli_path().string(), bp::args(args),
+                           bp::std_out > out_stream, bp::std_err > err_stream, bp::std_in < bp::null,
+#ifdef _WIN32
+                           bp::windows::create_no_window,
+#endif
+                           bp::limit_handles);
+
+        std::ostringstream stdout_buf;
+        std::ostringstream stderr_buf;
+        std::thread        err_reader([&err_stream, &stderr_buf]() { stderr_buf << err_stream.rdbuf(); });
+        stdout_buf << out_stream.rdbuf();
+        err_reader.join();
+        child.wait();
+
+        const int code = child.exit_code();
+        if (code != 0) {
+            std::string text = stderr_buf.str();
+            while (! text.empty() && (text.back() == '\n' || text.back() == '\r'))
+                text.pop_back();
+            out_err = text.empty() ? ("pnp_cli module config-schema exited with code " + std::to_string(code))
+                                   : text;
+            return false;
+        }
+        out_schema_json = stdout_buf.str();
+        return true;
+    } catch (const std::exception &ex) {
+        out_err = std::string("failed to spawn pnp_cli module config-schema: ") + ex.what();
+        return false;
+    }
 }
 
 void PnpBackend::show_failure_notification()

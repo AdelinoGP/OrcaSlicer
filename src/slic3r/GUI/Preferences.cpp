@@ -21,6 +21,7 @@
 #include "NetworkPluginDialog.hpp"
 #include "DownloadProgressDialog.hpp"
 #include "PnpBackend.hpp"
+#include "PnpModuleLifecycle.hpp"
 
 #ifdef __WINDOWS__
 #ifdef _MSW_DARK_MODE
@@ -1684,13 +1685,11 @@ void PreferencesDialog::create_items()
             pnp_path_text->SetLabelText(dir);
             pnp_path_text->SetToolTip(dir.IsEmpty() ? pnp_tooltip : dir);
             pnp_sizer->Layout();
-            // Re-run discovery + schema handshake against the new location.
-            PnpBackend &pnp = PnpBackend::get();
-            pnp.probe();
-            pnp.show_failure_notification();
-            // show_failure_notification() may close the CustomNotification slot on a
-            // successful re-probe, so the drift report has to run after it.
-            report_pnp_schema_drift();
+            // Re-run discovery + schema handshake against the new location,
+            // then the unified live reload (append-only registry sync, universe
+            // update, preset backfill/carrier migration, tab rebuild) so a
+            // changed backend applies without a restart.
+            pnp_live_reload(nullptr, true, true);
         };
 
         auto pnp_button_browse = new Button(m_parent, _L("Browse") + dots);

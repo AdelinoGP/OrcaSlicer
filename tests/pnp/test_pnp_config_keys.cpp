@@ -413,10 +413,12 @@ TEST_CASE("registered pnp keys become first-class Orca keys", "[pnp][config_keys
     }
 
     SECTION("the seal rejects a second registration") {
-        // Re-registering would hand the undo/redo stack an inconsistent
-        // ordinal space and leave presets built from the older key set.
+        // Ticket 09: registration is append-only. Re-registering the same keys
+        // adds nothing (returns 0), keeps their slots/ordinals untouched and
+        // never deactivates or shrinks the registered list.
+        const size_t before = pnp_registered_config_keys().size();
         CHECK(pnp_register_config_keys(reg.defs) == 0);
-        CHECK(pnp_registered_config_keys().size() == reg.count);
+        CHECK(pnp_registered_config_keys().size() == before);
     }
 
     // SchemaBridgeMap ticket 04 + 11: the schema `advanced` flag rides the wire
@@ -445,19 +447,46 @@ TEST_CASE("the generated page layout derives from the registered defs", "[pnp][c
     const std::vector<PnpPageGroup> groups = pnp_page_groups(PnpConfigKeys::pnp_host_injected_skip_keys());
 
     SECTION("every print-scoped non-skipped registered key renders exactly once") {
-        size_t total = 0;
-        for (const PnpPageGroup& g : groups)
-            total += g.keys.size();
+        // Scope to the synthetic schema's keys: ticket 09 makes the registry
+        // append-only for the whole process, so later live-registration tests
+        // in this binary may have appended additional keys.
+        const std::vector<std::string> &skip = PnpConfigKeys::pnp_host_injected_skip_keys();
+        size_t synthetic_print = 0;
+        for (const PnpConfigKeyDef &d : reg.defs) {
+            if (d.scope != PnpPresetScope::Print)
+                continue;
+            if (std::find(skip.begin(), skip.end(), d.key) != skip.end()) {
+                for (const PnpPageGroup &g : groups)
+                    CHECK(std::find(g.keys.begin(), g.keys.end(), d.key) == g.keys.end());
+                continue;
+            }
+            ++ synthetic_print;
+            size_t occurrences = 0;
+            for (const PnpPageGroup &g : groups)
+                occurrences += std::count(g.keys.begin(), g.keys.end(), d.key);
+            INFO("key " << d.key);
+            CHECK(pnp_config_key_is_active(d.key));
+            CHECK(occurrences == 1);
+        }
+        CHECK(synthetic_print > 0);
+
         // Skipped keys are registered (the translator still sends them) but
         // never rendered; non-print-scoped keys are registered but live in
         // another preset's config, so they render on no page here either
         // (ticket 12 crash: reloading a printer-scoped key against the print
         // preset's config reads a nullptr option).
         size_t non_print = 0;
-        for (const std::string& key : pnp_registered_config_keys())
-            non_print += pnp_registered_key_scope(key) != PnpPresetScope::Print ? 1 : 0;
-        CHECK(total + PnpConfigKeys::pnp_host_injected_skip_keys().size() + non_print == reg.count);
+        for (const PnpConfigKeyDef &d : reg.defs)
+            non_print += d.scope != PnpPresetScope::Print ? 1 : 0;
         CHECK(non_print > 0); // thumbnail_path (printer) + fill_authored_coloring (filament)
+
+        // Every rendered group key is an active, print-scoped registered key.
+        for (const PnpPageGroup &g : groups)
+            for (const std::string &key : g.keys) {
+                CHECK(pnp_registered_config_key(key));
+                CHECK(pnp_config_key_is_active(key));
+                CHECK(pnp_registered_key_scope(key) == PnpPresetScope::Print);
+            }
     }
 
     SECTION("keys bucket by the def's category, alphabetical inside") {
@@ -685,12 +714,13 @@ TEST_CASE("registered pnp keys are not reported unimplemented", "[pnp][config_ke
     // by the config, so the gap tint must not claim it is unimplemented. Before
     // the fix the handled set was derived from the static defaults, which
     // cannot contain runtime-registered keys, and the whole PNP page rendered
-    // amber (ticket 12 follow-up).
-    for (const std::string &key : pnp_registered_config_keys()) {
-        if (pnp_registered_key_scope(key) != PnpPresetScope::Print)
+    // amber (ticket 12 follow-up). Scope to the synthetic schema's own keys
+    // (ticket 09 append-only registry may hold keys from later live tests).
+    for (const PnpConfigKeyDef &d : reg.defs) {
+        if (d.scope != PnpPresetScope::Print)
             continue;
-        INFO("key " << key);
-        CHECK_FALSE(PnpConfigTranslator::pnp_key_is_unimplemented(key));
+        INFO("key " << d.key);
+        CHECK_FALSE(PnpConfigTranslator::pnp_key_is_unimplemented(d.key));
     }
     PnpConfigTranslator::reset_pnp_key_universe();
 }
@@ -804,4 +834,250 @@ TEST_CASE("live backend: the derived page accounts for every registered key", "[
             if (f.value("key", "") == "slice_has_paint")
                 declared = true;
     WARN("slice_has_paint declared by live backend: " << declared);
+}
+
+// ---------------------------------------------------------------------------
+// PnpModularFrontendMap ticket 09: append-only live registration, un-memoized
+// printer_options(), and preset/carrier migration on module disable/re-enable.
+// Appended at the end of the file so earlier capture-once assertions see the
+// synthetic schema's original image.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+PnpConfigKeyDef make_live_def(const std::string &key, ConfigOptionType type,
+                              const std::string &default_value,
+                              PnpPresetScope scope = PnpPresetScope::Print,
+                              const std::vector<std::string> &enum_values = {})
+{
+    PnpConfigKeyDef d;
+    d.key           = key;
+    d.type          = type;
+    d.scope         = scope;
+    d.default_value = default_value;
+    d.label         = key;
+    d.category      = "Live Modules";
+    d.enum_values   = enum_values;
+    return d;
+}
+
+} // namespace
+
+TEST_CASE("append-only live registration preserves ordinals, enum pointers, and printer_options", "[pnp][config_keys][live_registry]")
+{
+    const Registration &reg = registered_once();
+    REQUIRE(pnp_config_keys_sealed());
+
+    const ConfigOptionDef *old_def = print_config_def.get("wave_overhang_line_spacing");
+    const ConfigOptionDef *old_enum = print_config_def.get("retract_mode");
+    REQUIRE(old_def != nullptr);
+    REQUIRE(old_enum != nullptr);
+    const size_t        old_ordinal = old_def->serialization_key_ordinal;
+    const size_t        old_enum_ordinal = old_enum->serialization_key_ordinal;
+    const t_config_enum_values *old_enum_map = old_enum->enum_keys_map;
+    REQUIRE(old_ordinal > 0);
+    REQUIRE(old_enum_ordinal > 0);
+    REQUIRE(old_enum_map != nullptr);
+    REQUIRE(old_enum_map->at("firmware") == 1);
+
+    // Force printer_options()'s cache BEFORE appending a printer-scoped key.
+    const std::vector<std::string> &printer_before = Preset::printer_options();
+    CHECK(std::find(printer_before.begin(), printer_before.end(), "live_registry_printer") == printer_before.end());
+
+    const std::vector<PnpConfigKeyDef> live_defs = {
+        make_live_def("live_registry_float", coFloat, "0.25"),
+        make_live_def("live_registry_enum", coEnum, "beta", PnpPresetScope::Print, {"alpha", "beta"}),
+        make_live_def("live_registry_printer", coFloat, "3.5", PnpPresetScope::Printer),
+    };
+
+    const PnpConfigKeySyncResult added = pnp_sync_config_keys(live_defs);
+    CHECK(added.added == 3);
+    CHECK(added.added_keys.size() == 3);
+    CHECK(added.activated_keys.empty());
+    CHECK(std::find(added.deactivated_keys.begin(), added.deactivated_keys.end(),
+                    "wave_overhang_line_spacing") != added.deactivated_keys.end());
+
+    // Existing keys are never re-typed or re-addressed.
+    const size_t appended = pnp_register_config_keys({
+        make_live_def("wave_overhang_line_spacing", coInt, "7"),
+        make_live_def("retract_mode", coInt, "9"),
+    });
+    CHECK(appended == 0);
+
+    const ConfigOptionDef *still = print_config_def.get("wave_overhang_line_spacing");
+    REQUIRE(still != nullptr);
+    CHECK(still == old_def);
+    CHECK(still->type == coFloat);
+    CHECK(still->serialization_key_ordinal == old_ordinal);
+    CHECK(print_config_def.by_serialization_key_ordinal.at(old_ordinal) == old_def);
+
+    const ConfigOptionDef *still_enum = print_config_def.get("retract_mode");
+    REQUIRE(still_enum != nullptr);
+    CHECK(still_enum == old_enum);
+    CHECK(still_enum->type == coEnum);
+    CHECK(still_enum->serialization_key_ordinal == old_enum_ordinal);
+    CHECK(still_enum->enum_keys_map == old_enum_map);
+    CHECK(still_enum->enum_keys_map->at("gcode") == 0);
+    CHECK(still_enum->enum_keys_map->at("firmware") == 1);
+
+    // New keys get fresh ordinals and live enum maps.
+    const ConfigOptionDef *fresh = print_config_def.get("live_registry_float");
+    const ConfigOptionDef *fresh_enum = print_config_def.get("live_registry_enum");
+    const ConfigOptionDef *fresh_printer = print_config_def.get("live_registry_printer");
+    REQUIRE(fresh != nullptr);
+    REQUIRE(fresh_enum != nullptr);
+    REQUIRE(fresh_printer != nullptr);
+    CHECK(fresh->serialization_key_ordinal > old_ordinal);
+    CHECK(fresh->serialization_key_ordinal > old_enum_ordinal);
+    CHECK(print_config_def.by_serialization_key_ordinal.at(fresh->serialization_key_ordinal) == fresh);
+    REQUIRE(fresh_enum->enum_keys_map != nullptr);
+    CHECK(fresh_enum->enum_keys_map != old_enum_map);
+    CHECK(fresh_enum->enum_keys_map->at("alpha") == 0);
+    CHECK(fresh_enum->enum_keys_map->at("beta") == 1);
+
+    // Preset::printer_options() sees newly appended printer keys immediately.
+    const std::vector<std::string> &printer_after = Preset::printer_options();
+    CHECK(std::find(printer_after.begin(), printer_after.end(), "live_registry_printer") != printer_after.end());
+    CHECK(std::find(Preset::print_options().begin(), Preset::print_options().end(), "live_registry_float") != Preset::print_options().end());
+    CHECK(std::find(Preset::print_options().begin(), Preset::print_options().end(), "live_registry_printer") == Preset::print_options().end());
+
+    // Page groups show active keys only and hide deactivated keys.
+    const std::vector<PnpPageGroup> groups = pnp_page_groups();
+    auto page_has = [&groups](const std::string &key) {
+        for (const PnpPageGroup &g : groups)
+            if (std::find(g.keys.begin(), g.keys.end(), key) != g.keys.end())
+                return true;
+        return false;
+    };
+    // The earlier register call above re-activated wave_overhang_line_spacing
+    // (it is registered), but the live keys are active and printer key hidden.
+    CHECK(page_has("live_registry_float"));
+    CHECK(page_has("live_registry_enum"));
+    CHECK_FALSE(page_has("live_registry_printer"));
+
+    // Disable: deactivate the live keys; def slots/ordinals stay alive.
+    const PnpConfigKeySyncResult off = pnp_sync_config_keys({});
+    CHECK(off.added == 0);
+    CHECK(std::find(off.deactivated_keys.begin(), off.deactivated_keys.end(), "live_registry_float") != off.deactivated_keys.end());
+    CHECK(std::find(off.deactivated_keys.begin(), off.deactivated_keys.end(), "live_registry_enum") != off.deactivated_keys.end());
+    CHECK(pnp_active_config_keys().empty());
+    CHECK(pnp_page_groups().empty());
+
+    const ConfigOptionDef *kept = print_config_def.get("live_registry_float");
+    REQUIRE(kept != nullptr);
+    CHECK(kept->serialization_key_ordinal > old_ordinal);
+    CHECK(print_config_def.get("live_registry_enum") != nullptr);
+    CHECK(print_config_def.get("live_registry_enum")->enum_keys_map != nullptr);
+
+    // Re-enable: re-activated without adding/re-typing; same def pointers.
+    const PnpConfigKeySyncResult on = pnp_sync_config_keys(live_defs);
+    CHECK(on.added == 0);
+    CHECK(on.added_keys.empty());
+    CHECK(std::find(on.activated_keys.begin(), on.activated_keys.end(), "live_registry_float") != on.activated_keys.end());
+    CHECK(std::find(on.activated_keys.begin(), on.activated_keys.end(), "live_registry_enum") != on.activated_keys.end());
+    CHECK(pnp_config_key_is_active("live_registry_float"));
+    CHECK(print_config_def.get("live_registry_float") == kept);
+
+    // Leave the synthetic schema's keys active for the other test cases.
+    std::vector<PnpConfigKeyDef> restore_defs = live_defs;
+    restore_defs.insert(restore_defs.end(), reg.defs.begin(), reg.defs.end());
+    const PnpConfigKeySyncResult restore = pnp_sync_config_keys(restore_defs);
+    CHECK(restore.added == 0);
+    CHECK(pnp_config_key_is_active("wave_overhang_line_spacing"));
+    CHECK(pnp_config_key_is_active("live_registry_float"));
+
+    const std::vector<PnpPageGroup> groups_after = pnp_page_groups();
+    bool has_live_float = false;
+    for (const PnpPageGroup &g : groups_after)
+        has_live_float |= std::find(g.keys.begin(), g.keys.end(), "live_registry_float") != g.keys.end();
+    CHECK(has_live_float);
+}
+
+TEST_CASE("preset carrier migration restores user values losslessly across disable/re-enable", "[pnp][config_keys][live_registry]")
+{
+    const Registration &reg = registered_once();
+
+    // Construct live collections before the new module keys appear, mirroring
+    // a long-running session where a plugin is installed mid-stream.
+    PresetCollection prints(Preset::TYPE_PRINT, Preset::print_options(),
+                            static_cast<const PrintRegionConfig &>(FullPrintConfig::defaults()));
+
+    const std::vector<PnpConfigKeyDef> defs = {
+        make_live_def("live_carrier_amount", coFloat, "0.5"),
+        make_live_def("live_carrier_mode", coEnum, "alpha", PnpPresetScope::Print, {"alpha", "beta"}),
+    };
+
+    const PnpConfigKeySyncResult on1 = pnp_sync_config_keys(defs);
+    REQUIRE(on1.added == 2);
+
+    // Backfill newly registered keys into the existing live presets.
+    const PnpPresetMigrationResult backfill = pnp_backfill_preset_collection(prints, on1.added_keys);
+    CHECK(backfill.hydrated > 0);
+    CHECK(prints.default_preset().config.has("live_carrier_amount"));
+    CHECK(prints.get_edited_preset().config.has("live_carrier_mode"));
+    CHECK(prints.get_edited_preset().config.opt_float("live_carrier_amount") == 0.5);
+
+    // User edits on both the working edited copy and a stored preset.
+    prints.get_edited_preset().config.option("live_carrier_amount", true)->deserialize("1.75");
+    prints.get_edited_preset().config.option("live_carrier_mode", true)->deserialize("beta");
+    prints.default_preset().config.option("live_carrier_amount", true)->deserialize("2.5");
+
+    // Disable/uninstall: keys deactivate, values snapshot into the carriers and
+    // the live options are hidden from configs.
+    const PnpConfigKeySyncResult off = pnp_sync_config_keys({});
+    CHECK(std::find(off.deactivated_keys.begin(), off.deactivated_keys.end(), "live_carrier_amount") != off.deactivated_keys.end());
+    CHECK(std::find(off.deactivated_keys.begin(), off.deactivated_keys.end(), "live_carrier_mode") != off.deactivated_keys.end());
+    CHECK_FALSE(pnp_config_key_is_active("live_carrier_amount"));
+
+    pnp_snapshot_preset_collection(prints, off.deactivated_keys);
+
+    REQUIRE(prints.get_edited_preset().pnp_unknown_config.count("live_carrier_amount") == 1);
+    CHECK(prints.get_edited_preset().pnp_unknown_config.count("live_carrier_mode") == 1);
+    // The stored fragment is the same JSON-string form save_to_json emits.
+    const nlohmann::json frag = nlohmann::json::parse(prints.get_edited_preset().pnp_unknown_config.at("live_carrier_amount"));
+    REQUIRE(frag.is_string());
+    CHECK(frag.get<std::string>() == "1.75");
+    CHECK_FALSE(prints.get_edited_preset().config.has("live_carrier_amount"));
+    CHECK_FALSE(prints.get_edited_preset().config.has("live_carrier_mode"));
+
+    REQUIRE(prints.default_preset().pnp_unknown_config.count("live_carrier_amount") == 1);
+    CHECK(nlohmann::json::parse(prints.default_preset().pnp_unknown_config.at("live_carrier_amount")).get<std::string>() == "2.5");
+    CHECK_FALSE(prints.default_preset().config.has("live_carrier_amount"));
+
+    // Re-enable: append-only sync re-activates the existing defs, backfill
+    // recreates options and migrates carrier entries back losslessly.
+    const PnpConfigKeySyncResult on2 = pnp_sync_config_keys(defs);
+    CHECK(on2.added == 0);
+    CHECK(std::find(on2.activated_keys.begin(), on2.activated_keys.end(), "live_carrier_amount") != on2.activated_keys.end());
+    CHECK(std::find(on2.activated_keys.begin(), on2.activated_keys.end(), "live_carrier_mode") != on2.activated_keys.end());
+
+    const PnpPresetMigrationResult restore = pnp_backfill_preset_collection(prints, on2.activated_keys);
+    CHECK(restore.hydrated > 0);
+    CHECK(restore.migrated >= 2);
+
+    CHECK(prints.get_edited_preset().config.opt_float("live_carrier_amount") == 1.75);
+    CHECK(prints.get_edited_preset().config.opt_serialize("live_carrier_mode") == "beta");
+    CHECK(prints.get_edited_preset().pnp_unknown_config.empty());
+
+    CHECK(prints.default_preset().config.opt_float("live_carrier_amount") == 2.5);
+    CHECK(prints.default_preset().pnp_unknown_config.empty());
+
+    // Arbitrary config/carrier helper (project sidecar path).
+    DynamicPrintConfig project_cfg;
+    ConfigBase::t_unknown_config_values project_carrier;
+    project_carrier["live_carrier_amount"] = "\"0.75\"";
+    CHECK(pnp_backfill_config_key("live_carrier_amount", project_cfg, project_carrier));
+    CHECK(project_cfg.opt_float("live_carrier_amount") == 0.75);
+    CHECK(project_carrier.empty());
+    CHECK(pnp_snapshot_config_key("live_carrier_amount", project_cfg, project_carrier));
+    CHECK_FALSE(project_cfg.has("live_carrier_amount"));
+    CHECK(project_carrier.count("live_carrier_amount") == 1);
+
+    // Leave the synthetic schema's keys active for the other test cases.
+    std::vector<PnpConfigKeyDef> restore_defs = defs;
+    restore_defs.insert(restore_defs.end(), reg.defs.begin(), reg.defs.end());
+    const PnpConfigKeySyncResult restore_sync = pnp_sync_config_keys(restore_defs);
+    CHECK(restore_sync.added == 0);
+    CHECK(pnp_config_key_is_active("wave_overhang_line_spacing"));
+    CHECK(pnp_config_key_is_active("live_carrier_amount"));
 }

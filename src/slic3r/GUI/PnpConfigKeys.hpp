@@ -46,9 +46,21 @@ std::vector<PnpConfigKeyDef> parse_schema(const nlohmann::json& schema_doc,
 // key is then skipped rather than registered as the wrong type.
 bool map_wire_type(const std::string& wire_type, ConfigOptionType& out);
 
-// Startup path: parse `schema_json` and register what it yields, excluding
-// every key the curated translator already routes. Returns the number of keys
-// registered. A malformed or empty document registers nothing.
+// Startup/live path: parse `schema_doc` and reconcile the append-only registry
+// against it, excluding every key the curated translator already routes and
+// every Orca built-in already bound by name. New keys are appended, keys absent
+// from the document are marked inactive (def slots stay alive), returning what
+// changed so the caller can backfill presets and migrate carriers. A malformed
+// or non-object document changes nothing.
+PnpConfigKeySyncResult sync_from_schema_document(const nlohmann::json& schema_doc);
+
+// Same as above, from the raw wire JSON string. Empty/malformed input is a
+// no-op returning an empty result.
+PnpConfigKeySyncResult sync_from_schema(const std::string& schema_json);
+
+// Compatibility wrapper: parse `schema_json` and append what it yields without
+// deactivating keys absent from it. Returns the number of newly added keys. A
+// malformed or empty document registers nothing.
 size_t register_from_schema(const std::string& schema_json);
 
 // Keys pnp declares on the wire but the host injects at slice time, so they
