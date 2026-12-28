@@ -346,6 +346,13 @@ public:
 	// Ticket 10 live reload: rebuild schema-driven PnP sections/pages on this
 	// tab. Returns true when the tab handled its own refresh.
 	virtual bool rebuild_pnp_pages() { return false; }
+	// Ticket 11: apply schema-validated plugin page config patches to the edited
+	// preset through the normal mutation path (dirty indicators, preset revert
+	// buttons, modified-state colours and the active page refresh immediately).
+	size_t pnp_apply_plugin_config_values(
+		const std::vector<std::pair<std::string, nlohmann::json>>& values,
+		std::vector<std::string>* out_applied = nullptr,
+		std::vector<std::pair<std::string, std::string>>* out_errors = nullptr);
 	// Ticket 10 live-page per-store purge: clears every preserved key in one
 	// store (Print / Filament / Printer / Object) and marks it dirty.
 	void		purge_pnp_preserved_store(PnpConfigKeys::PnpPreservedSource store);

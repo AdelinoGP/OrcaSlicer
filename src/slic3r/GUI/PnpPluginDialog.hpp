@@ -31,7 +31,9 @@ namespace Slic3r {
 namespace GUI {
 
 // Hosts a single manifest-declared plugin HTML page in a sandboxed wxWebView with
-// strict CSP and the single read-only `window.pnpPlugin.pageData(pageId, request)` bridge.
+// strict CSP, a per-plugin isolated virtual-host origin, live `.pnp-audit.json`
+// SHA-256 verification before each dispatch, and the versioned `window.pnpPlugin`
+// v1 bridge (pageData, getConfig, proposeConfigPatch, onConfigChanged).
 class PnpPluginPageDialog : public wxDialog
 {
 public:
@@ -40,11 +42,15 @@ public:
                         const PnpPluginPage   &page);
     ~PnpPluginPageDialog() override;
 
+    // Push an `onConfigChanged` event JSON object to this open page.
+    void deliver_config_changed(const std::string &event_json);
+
 private:
     void on_webview_loaded(wxWebViewEvent &evt);
     void on_navigation_request(wxWebViewEvent &evt);
     void on_script_message(wxWebViewEvent &evt);
     void resolve_js_call(long long call_id, bool ok, const std::string &payload);
+    void resolve_js_json(long long call_id, bool ok, const nlohmann::json &payload);
 
     PnpPluginRecord                m_plugin;
     PnpPluginPage                  m_page;
@@ -53,6 +59,14 @@ private:
     std::string                    m_allowed_origin;
     std::shared_ptr<std::atomic<bool>> m_alive;
 };
+
+// Shared launcher used by the Module & Plugin Manager and module settings
+// sections: open a plugin record's `[[pages]]` in PnpPluginPageDialog
+// (choosing via picker when multiple pages are declared).
+bool pnp_open_plugin_page(wxWindow *parent, const PnpPluginRecord &plugin);
+
+// Discover the plugin bundle for `module_id` and open one of its `[[pages]]`.
+bool pnp_open_plugin_page_for_module(wxWindow *parent, const std::string &module_id);
 
 // Unified Module & Plugin Manager:
 //   * Installed Modules & Plugins: integrated + external modules from the

@@ -62,6 +62,10 @@
 #include "DeviceCore/DevManager.h"
 #include "PnpConfigTranslator.hpp"
 #include "PnpConfigKeys.hpp"
+#include "PnpBackend.hpp"
+#include "PnpModuleCatalog.hpp"
+#include "PnpPluginBridge.hpp"
+#include "PnpPluginDialog.hpp"
 
 #ifdef WIN32
 	#include <commctrl.h>
@@ -7772,10 +7776,72 @@ Page* Tab::find_page_by_title(const wxString& title) const
     return nullptr;
 }
 
+size_t Tab::pnp_apply_plugin_config_values(
+	const std::vector<std::pair<std::string, nlohmann::json>>& values,
+	std::vector<std::string>* out_applied,
+	std::vector<std::pair<std::string, std::string>>* out_errors)
+{
+	if (out_applied != nullptr)
+		out_applied->clear();
+	if (out_errors != nullptr)
+		out_errors->clear();
+	if (m_config == nullptr) {
+		if (out_errors != nullptr)
+			for (const auto& entry : values)
+				out_errors->emplace_back(entry.first, "settings config is unavailable");
+		return 0;
+	}
+
+	bool modified = false;
+	for (const auto& entry : values) {
+		std::string error;
+		if (!pnp_apply_json_value_to_config(*m_config, entry.first, entry.second, error)) {
+			if (out_errors != nullptr)
+				out_errors->emplace_back(entry.first, error.empty() ? "failed to apply value" : error);
+			continue;
+		}
+		modified = true;
+		if (out_applied != nullptr)
+			out_applied->push_back(entry.first);
+	}
+	if (!modified)
+		return 0;
+
+	// Normal Orca preset mutation path: refresh dirty state, preset combo labels,
+	// revert/undo buttons, modified-state colours, project dirty flag, and the
+	// controls on the active settings page.
+	if (m_presets_choice)
+		m_presets_choice->update_dirty();
+	update_dirty();
+	reload_config();
+	update();
+	if (Plater* plater = wxGetApp().plater())
+		plater->update_project_dirty_from_presets();
+	return out_applied != nullptr ? out_applied->size() : values.size();
+}
+
 void Tab::pnp_append_groups_to_page(Page* page, const std::vector<PnpPageGroup>& groups)
 {
     if (page == nullptr)
         return;
+
+    // Ticket 11: modules whose bundles declare `[[pages]]` get an "Open ... Page"
+    // action in their generated settings section, using the backend catalog
+    // already in memory (clicking resolves the audited bundle lazily).
+    std::map<std::string, std::string> modules_with_pages;
+    {
+        const std::string& schema_json = PnpBackend::get().schema_json();
+        if (!schema_json.empty()) {
+            const nlohmann::json doc = nlohmann::json::parse(schema_json, nullptr, false);
+            if (!doc.is_discarded() && doc.is_object()) {
+                const PnpModuleCatalog catalog = pnp_module_catalog_from_json(doc);
+                for (const PnpModuleCatalogEntry& module : catalog.modules)
+                    if (!module.pages.empty() && !module.id.empty())
+                        modules_with_pages[module.id] = module.label();
+            }
+        }
+    }
+
     for (const PnpPageGroup& group : groups) {
         std::vector<std::string> keys;
         for (const std::string& key : group.keys)
@@ -7789,6 +7855,38 @@ void Tab::pnp_append_groups_to_page(Page* page, const std::vector<PnpPageGroup>&
         og->set_hide_when_empty(true);
         for (const std::string& key : keys)
             og->append_single_option_line(key);
+
+        std::map<std::string, std::string> group_modules;
+        for (const std::string& key : keys) {
+            const PnpConfigKeyMeta* meta = pnp_config_key_meta(key);
+            if (meta == nullptr || meta->module.empty() || meta->module == "host")
+                continue;
+            if (modules_with_pages.count(meta->module) != 0)
+                group_modules[meta->module] = meta->module_label.empty()
+                    ? modules_with_pages[meta->module]
+                    : meta->module_label;
+        }
+        for (const auto& entry : group_modules) {
+            const std::string module_id = entry.first;
+            const std::string module_label = entry.second;
+            Line page_line(wxEmptyString, wxEmptyString);
+            page_line.full_width = 1;
+            page_line.widget = [module_id, module_label](wxWindow* parent) {
+                auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+                auto* btn = new Button(parent, wxString::Format(
+                    _L("Open %s Page..."), from_u8(module_label)));
+                btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+                btn->SetToolTip(_L("Open this module's sandboxed HTML page."));
+                btn->Bind(wxEVT_BUTTON, [parent, module_id](wxCommandEvent&) {
+                    wxWindow* top = wxTheApp != nullptr ? wxTheApp->GetTopWindow() : nullptr;
+                    pnp_open_plugin_page_for_module(top != nullptr ? top : parent, module_id);
+                });
+                wxGetApp().UpdateDarkUI(btn);
+                sizer->Add(btn, 0, wxALIGN_LEFT | wxALL, 4);
+                return sizer;
+            };
+            og->append_line(page_line);
+        }
     }
 }
 

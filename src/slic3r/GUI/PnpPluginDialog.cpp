@@ -1,8 +1,12 @@
 #include "PnpPluginDialog.hpp"
 
+#include "GUI_App.hpp"
 #include "I18N.hpp"
 #include "PnpBackend.hpp"
+#include "PnpPluginBridge.hpp"
+#include "Tab.hpp"
 #include "Widgets/WebView.hpp"
+#include "libslic3r/PresetBundle.hpp"
 
 #include <algorithm>
 #include <set>
@@ -48,65 +52,98 @@ PnpCatalogProbeFn backend_probe()
     };
 }
 
-// JS shim injected at document start before any plugin page script runs (P3.5).
-// Exposes ONLY `window.pnpPlugin.pageData(pageId, request) -> Promise<string>`
-// and also enforces the strict CSP meta tag if the page did not include one.
-std::string build_bridge_user_script(const PnpPluginRecord &plugin)
-{
-    nlohmann::json allowed_pages = nlohmann::json::array();
-    for (const auto &p : plugin.pages)
-        allowed_pages.push_back(p.name);
+// PnpModularFrontendMap ticket 11: open plugin page dialogs alive on the UI
+// thread, so accepted config patches can broadcast `onConfigChanged` to every
+// open plugin page.
+std::vector<PnpPluginPageDialog *> g_open_plugin_pages;
 
-    std::ostringstream js;
-    js << "(function() {\n"
-       << "  if (window.__pnpPluginInstalled) return;\n"
-       << "  window.__pnpPluginInstalled = true;\n"
-       << "  try {\n"
-       << "    var csp = " << nlohmann::json(PNP_PLUGIN_PAGE_CSP).dump() << ";\n"
-       << "    var addCsp = function() {\n"
-       << "      if (document.head && !document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')) {\n"
-       << "        var m = document.createElement('meta');\n"
-       << "        m.httpEquiv = 'Content-Security-Policy';\n"
-       << "        m.content = csp;\n"
-       << "        document.head.insertBefore(m, document.head.firstChild);\n"
-       << "      }\n"
-       << "    };\n"
-       << "    if (document.head) addCsp(); else document.addEventListener('DOMContentLoaded', addCsp);\n"
-       << "  } catch (_) {}\n"
-       << "  var allowed = new Set(" << allowed_pages.dump() << ");\n"
-       << "  var nextId = 1;\n"
-       << "  var pending = new Map();\n"
-       << "  window.__pnpPluginResolve = function(id, ok, payload) {\n"
-       << "    var entry = pending.get(id);\n"
-       << "    if (!entry) return;\n"
-       << "    pending.delete(id);\n"
-       << "    if (ok) entry.resolve(payload); else entry.reject(new Error(payload));\n"
-       << "  };\n"
-       << "  window.pnpPlugin = Object.freeze({\n"
-       << "    pageData: function(pageId, request) {\n"
-       << "      return new Promise(function(resolve, reject) {\n"
-       << "        if (typeof pageId !== 'string' || !allowed.has(pageId)) {\n"
-       << "          reject(new Error('pageId is not declared in plugin manifest: ' + String(pageId)));\n"
-       << "          return;\n"
-       << "        }\n"
-       << "        var reqStr = (request === undefined || request === null) ? '{}' :\n"
-       << "                     (typeof request === 'string' ? request : JSON.stringify(request));\n"
-       << "        var id = nextId++;\n"
-       << "        pending.set(id, { resolve: resolve, reject: reject });\n"
-       << "        var msg = JSON.stringify({ type: 'pnp_page_data', id: id, pageId: pageId, request: reqStr });\n"
-       << "        if (window.wx && typeof window.wx.postMessage === 'function') {\n"
-       << "          window.wx.postMessage(msg);\n"
-       << "        } else if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {\n"
-       << "          window.chrome.webview.postMessage(msg);\n"
-       << "        } else {\n"
-       << "          pending.delete(id);\n"
-       << "          reject(new Error('host script message bridge unavailable'));\n"
-       << "        }\n"
-       << "      });\n"
-       << "    }\n"
-       << "  });\n"
-       << "})();\n";
-    return js.str();
+void broadcast_plugin_config_changed(const std::vector<PnpPatchApplied> &applied,
+                                     const std::string &source_plugin_id)
+{
+    if (applied.empty())
+        return;
+    const std::string event_json =
+        pnp_patch_changed_event_json(applied, source_plugin_id).dump();
+    const std::vector<PnpPluginPageDialog *> targets = g_open_plugin_pages;
+    for (PnpPluginPageDialog *dialog : targets)
+        dialog->deliver_config_changed(event_json);
+}
+
+bool verify_live_plugin(const PnpPluginRecord &plugin, std::string &error)
+{
+    // Re-verify the `.pnp-audit.json` SHA-256 record before every dispatch.
+    PnpPluginRecord live =
+        pnp_inspect_plugin_bundle(plugin.bundle_dir, plugin.source, backend_probe());
+    if (! live.is_runnable()) {
+        error = "plugin refused (" + std::string(pnp_plugin_status_label(live.status)) +
+                "): " + live.diagnostic;
+        return false;
+    }
+    return true;
+}
+
+Preset::Type preset_type_for_config_key(const std::string &key)
+{
+    if (pnp_registered_config_key(key)) {
+        switch (pnp_registered_key_scope(key)) {
+        case PnpPresetScope::Filament: return Preset::TYPE_FILAMENT;
+        case PnpPresetScope::Printer:  return Preset::TYPE_PRINTER;
+        case PnpPresetScope::Print:
+        default:                       return Preset::TYPE_PRINT;
+        }
+    }
+    const auto contains = [&key](const std::vector<std::string> &keys) {
+        return std::find(keys.begin(), keys.end(), key) != keys.end();
+    };
+    if (contains(Preset::print_options()))    return Preset::TYPE_PRINT;
+    if (contains(Preset::filament_options())) return Preset::TYPE_FILAMENT;
+    if (contains(Preset::printer_options()))  return Preset::TYPE_PRINTER;
+    return Preset::TYPE_PRINT;
+}
+
+DynamicPrintConfig *edited_config_for_type(Preset::Type type)
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (bundle == nullptr)
+        return nullptr;
+    switch (type) {
+    case Preset::TYPE_FILAMENT: return &bundle->filaments.get_edited_preset().config;
+    case Preset::TYPE_PRINTER:  return &bundle->printers.get_edited_preset().config;
+    case Preset::TYPE_PRINT:
+    default:                    return &bundle->prints.get_edited_preset().config;
+    }
+}
+
+nlohmann::json current_config_value(const std::string &key)
+{
+    DynamicPrintConfig *config = edited_config_for_type(preset_type_for_config_key(key));
+    if (config == nullptr)
+        return nlohmann::json(nullptr);
+    return pnp_config_value_to_json(*config, key);
+}
+
+bool apply_patch_diff(const PnpPatchDiff &diff, std::string &error)
+{
+    Preset::Type type = preset_type_for_config_key(diff.key);
+    Tab *tab = wxGetApp().get_tab(type);
+    if (tab == nullptr) {
+        error = "settings tab for '" + diff.key + "' is unavailable";
+        return false;
+    }
+    std::vector<std::pair<std::string, nlohmann::json>> values;
+    values.emplace_back(diff.key, diff.new_value);
+    std::vector<std::string> applied;
+    std::vector<std::pair<std::string, std::string>> errors;
+    tab->pnp_apply_plugin_config_values(values, &applied, &errors);
+    if (! errors.empty()) {
+        error = errors.front().second;
+        return false;
+    }
+    if (applied.empty()) {
+        error = "value was not applied by the settings tab";
+        return false;
+    }
+    return true;
 }
 
 // Run `pnp_cli plugin page-data` synchronously (called from a worker thread).
@@ -212,13 +249,17 @@ PnpPluginPageDialog::PnpPluginPageDialog(wxWindow              *parent,
 
     m_browser = WebView::CreateWebView(this, "about:blank");
     if (m_browser != nullptr) {
-        m_browser->AddUserScript(wxString::FromUTF8(build_bridge_user_script(m_plugin)),
+        std::vector<std::string> allowed_pages;
+        for (const PnpPluginPage &p : m_plugin.pages)
+            allowed_pages.push_back(p.name);
+        m_browser->AddUserScript(wxString::FromUTF8(pnp_plugin_build_bridge_script(allowed_pages)),
                                  wxWEBVIEW_INJECT_AT_DOCUMENT_START);
         m_browser->Bind(wxEVT_WEBVIEW_LOADED, &PnpPluginPageDialog::on_webview_loaded, this);
         m_browser->Bind(wxEVT_WEBVIEW_NAVIGATING, &PnpPluginPageDialog::on_navigation_request, this);
         m_browser->Bind(wxEVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED,
                         &PnpPluginPageDialog::on_script_message, this);
         root->Add(m_browser, 1, wxEXPAND | wxALL, 0);
+        g_open_plugin_pages.push_back(this);
     } else {
         auto *fallback = new wxStaticText(
             this, wxID_ANY,
@@ -240,6 +281,19 @@ PnpPluginPageDialog::PnpPluginPageDialog(wxWindow              *parent,
 PnpPluginPageDialog::~PnpPluginPageDialog()
 {
     m_alive->store(false);
+    g_open_plugin_pages.erase(
+        std::remove(g_open_plugin_pages.begin(), g_open_plugin_pages.end(), this),
+        g_open_plugin_pages.end());
+}
+
+void PnpPluginPageDialog::deliver_config_changed(const std::string &event_json)
+{
+    if (m_browser == nullptr)
+        return;
+    const std::string script =
+        "if (typeof window.__pnpPluginConfigChanged === 'function') "
+        "window.__pnpPluginConfigChanged(" + event_json + ");";
+    WebView::RunScript(m_browser, wxString::FromUTF8(script));
 }
 
 void PnpPluginPageDialog::on_webview_loaded(wxWebViewEvent &)
@@ -250,18 +304,20 @@ void PnpPluginPageDialog::on_webview_loaded(wxWebViewEvent &)
 
     std::string target_url;
 #ifdef _WIN32
-    // Map a local per-plugin virtual host to the bundle directory so strict CSP
-    // (`script-src 'self'; connect-src 'none'`) works on a real local origin.
+    // Map an isolated per-plugin virtual host to the bundle directory so strict
+    // CSP (`script-src 'self'; connect-src 'none'`) works on a real local origin
+    // and concurrent plugin dialogs never share an origin.
     if (auto *wv2 = static_cast<ICoreWebView2 *>(m_browser->GetNativeBackend())) {
         ICoreWebView2_3 *wv2_3 = nullptr;
         if (SUCCEEDED(wv2->QueryInterface(IID_PPV_ARGS(&wv2_3))) && wv2_3 != nullptr) {
-            std::wstring host = L"pnp-plugin.local";
-            std::wstring dir  = m_plugin.bundle_dir.wstring();
-            HRESULT      hr   = wv2_3->SetVirtualHostNameToFolderMapping(
+            const std::string virtual_host = pnp_plugin_virtual_host(m_plugin.id);
+            std::wstring      host         = wxString::FromUTF8(virtual_host).ToStdWstring();
+            std::wstring      dir          = m_plugin.bundle_dir.wstring();
+            HRESULT           hr           = wv2_3->SetVirtualHostNameToFolderMapping(
                 host.c_str(), dir.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY);
             wv2_3->Release();
             if (SUCCEEDED(hr)) {
-                m_allowed_origin = "https://pnp-plugin.local/";
+                m_allowed_origin = pnp_plugin_origin(m_plugin.id);
                 target_url       = m_allowed_origin + m_page.entry;
             }
         }
@@ -278,10 +334,8 @@ void PnpPluginPageDialog::on_webview_loaded(wxWebViewEvent &)
 
 void PnpPluginPageDialog::on_navigation_request(wxWebViewEvent &evt)
 {
-    std::string url = evt.GetURL().ToUTF8().data();
-    if (url == "about:blank")
-        return;
-    if (!m_allowed_origin.empty() && url.rfind(m_allowed_origin, 0) == 0)
+    const std::string url = evt.GetURL().ToUTF8().data();
+    if (pnp_plugin_navigation_allowed(m_allowed_origin, url))
         return;
     // Block external navigation (P3.5: local per-plugin origin only, no network).
     BOOST_LOG_TRIVIAL(warning) << "PnpPluginPageDialog: blocked external navigation to " << url;
@@ -290,50 +344,139 @@ void PnpPluginPageDialog::on_navigation_request(wxWebViewEvent &evt)
 
 void PnpPluginPageDialog::on_script_message(wxWebViewEvent &evt)
 {
-    std::string raw = evt.GetString().ToUTF8().data();
+    const std::string raw = evt.GetString().ToUTF8().data();
     nlohmann::json msg;
     try {
         msg = nlohmann::json::parse(raw);
     } catch (const std::exception &) {
         return;
     }
-
-    if (!msg.is_object() || msg.value("type", std::string()) != "pnp_page_data")
+    if (!msg.is_object())
         return;
 
-    long long   call_id = msg.value("id", 0LL);
-    std::string page_id = msg.value("pageId", std::string());
-    std::string request = msg.value("request", std::string("{}"));
+    const std::string type = msg.value("type", std::string());
+    const long long   call_id = msg.value("id", 0LL);
 
-    if (!m_plugin.has_page(page_id)) {
-        resolve_js_call(call_id, false,
-                        "page '" + page_id + "' is not declared in plugin manifest");
-        return;
-    }
+    if (type == "pnp_page_data") {
+        const std::string page_id = msg.value("pageId", std::string());
+        const std::string request = msg.value("request", std::string("{}"));
 
-    // Re-verify audit before invoking Wasm (P3.7).
-    PnpPluginRecord live = pnp_inspect_plugin_bundle(m_plugin.bundle_dir, m_plugin.source, backend_probe());
-    if (!live.is_runnable()) {
-        resolve_js_call(call_id, false,
-                        "plugin refused (" + std::string(pnp_plugin_status_label(live.status)) +
-                            "): " + live.diagnostic);
-        return;
-    }
-
-    auto alive  = m_alive;
-    auto plugin = m_plugin;
-    std::thread([this, alive, plugin, call_id, page_id, request]() {
-        std::string out_json;
-        std::string out_err;
-        bool        ok = invoke_pnp_page_data(plugin, page_id, request, out_json, out_err);
-        if (!alive->load())
+        if (!m_plugin.has_page(page_id)) {
+            resolve_js_call(call_id, false,
+                            "page '" + page_id + "' is not declared in plugin manifest");
             return;
-        this->CallAfter([this, alive, call_id, ok, out_json, out_err]() {
+        }
+
+        // Re-verify audit before invoking Wasm (P3.7).
+        std::string verify_error;
+        if (!verify_live_plugin(m_plugin, verify_error)) {
+            resolve_js_call(call_id, false, verify_error);
+            return;
+        }
+
+        auto alive  = m_alive;
+        auto plugin = m_plugin;
+        std::thread([this, alive, plugin, call_id, page_id, request]() {
+            std::string out_json;
+            std::string out_err;
+            bool        ok = invoke_pnp_page_data(plugin, page_id, request, out_json, out_err);
             if (!alive->load())
                 return;
-            resolve_js_call(call_id, ok, ok ? out_json : out_err);
-        });
-    }).detach();
+            this->CallAfter([this, alive, call_id, ok, out_json, out_err]() {
+                if (!alive->load())
+                    return;
+                resolve_js_call(call_id, ok, ok ? out_json : out_err);
+            });
+        }).detach();
+        return;
+    }
+
+    if (type == "pnp_get_config") {
+        std::string verify_error;
+        if (!verify_live_plugin(m_plugin, verify_error)) {
+            resolve_js_call(call_id, false, verify_error);
+            return;
+        }
+        bool has_keys = false;
+        std::vector<std::string> requested;
+        if (auto it = msg.find("keys"); it != msg.end() && !it->is_null()) {
+            if (!it->is_array()) {
+                resolve_js_call(call_id, false, "getConfig keys must be an array of strings or null");
+                return;
+            }
+            has_keys = true;
+            for (const auto &item : *it) {
+                if (!item.is_string()) {
+                    resolve_js_call(call_id, false, "getConfig keys must be an array of strings or null");
+                    return;
+                }
+                requested.push_back(item.get<std::string>());
+            }
+        }
+        std::vector<std::string> keys;
+        std::string              error;
+        if (!pnp_validate_get_config_keys(has_keys ? &requested : nullptr, keys, error)) {
+            resolve_js_call(call_id, false, error);
+            return;
+        }
+        nlohmann::json result = nlohmann::json::object();
+        for (const std::string &key : keys)
+            result[key] = current_config_value(key);
+        resolve_js_json(call_id, true, result);
+        return;
+    }
+
+    if (type == "pnp_propose_config_patch") {
+        std::string verify_error;
+        if (!verify_live_plugin(m_plugin, verify_error)) {
+            resolve_js_call(call_id, false, verify_error);
+            return;
+        }
+        nlohmann::json patch;
+        if (auto it = msg.find("patch"); it != msg.end()) {
+            if (it->is_string()) {
+                patch = nlohmann::json::parse(it->get<std::string>(), nullptr, false);
+                if (patch.is_discarded()) {
+                    resolve_js_call(call_id, false, "config patch must be a JSON object of {key: value}");
+                    return;
+                }
+            } else {
+                patch = *it;
+            }
+        }
+        if (!patch.is_object()) {
+            resolve_js_call(call_id, false, "config patch must be a JSON object of {key: value}");
+            return;
+        }
+
+        const PnpPatchPlan plan = pnp_plan_config_patch(
+            m_plugin.id, patch,
+            [](const std::string &key, PnpConfigKeySpec &spec, std::string &code, std::string &reason) {
+                return pnp_lookup_live_config_key_spec(key, spec, code, reason);
+            },
+            [](const std::string &key) { return current_config_value(key); });
+        if (!plan.ok()) {
+            resolve_js_call(call_id, false, plan.error);
+            return;
+        }
+
+        auto confirm = [this](const std::vector<PnpPatchDiff> &diffs) {
+            wxMessageDialog dlg(
+                this,
+                wxString::FromUTF8(pnp_format_patch_confirmation(m_plugin.id, diffs)),
+                _L("Confirm Plugin Config Change"),
+                wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION);
+            dlg.SetYesNoLabels(_L("Apply Changes"), _L("Cancel"));
+            return dlg.ShowModal() == wxID_YES;
+        };
+        auto apply = [](const PnpPatchDiff &diff, std::string &error) {
+            return apply_patch_diff(diff, error);
+        };
+        const PnpPatchResult result = pnp_execute_config_patch(plan, confirm, apply);
+        resolve_js_json(call_id, true, result.to_json());
+        broadcast_plugin_config_changed(result.applied, m_plugin.id);
+        return;
+    }
 }
 
 void PnpPluginPageDialog::resolve_js_call(long long          call_id,
@@ -346,6 +489,74 @@ void PnpPluginPageDialog::resolve_js_call(long long          call_id,
     js << "window.__pnpPluginResolve(" << call_id << ", " << (ok ? "true" : "false") << ", "
        << nlohmann::json(payload).dump() << ");";
     WebView::RunScript(m_browser, wxString::FromUTF8(js.str()));
+}
+
+void PnpPluginPageDialog::resolve_js_json(long long           call_id,
+                                          bool                ok,
+                                          const nlohmann::json &payload)
+{
+    if (m_browser == nullptr)
+        return;
+    std::ostringstream js;
+    js << "window.__pnpPluginResolve(" << call_id << ", " << (ok ? "true" : "false") << ", "
+       << payload.dump() << ");";
+    WebView::RunScript(m_browser, wxString::FromUTF8(js.str()));
+}
+
+// ---------------------------------------------------------------------------
+// Shared plugin page launcher (Module & Plugin Manager + module settings)
+// ---------------------------------------------------------------------------
+
+bool pnp_open_plugin_page(wxWindow *parent, const PnpPluginRecord &plugin)
+{
+    if (!plugin.is_runnable()) {
+        if (parent != nullptr)
+            wxMessageBox(wxString::FromUTF8(
+                             "This plugin cannot be opened because its audit status is " +
+                             std::string(pnp_plugin_status_label(plugin.status)) + ":\n\n" +
+                             plugin.diagnostic),
+                         _L("Plugin Refused"), wxOK | wxICON_ERROR, parent);
+        return false;
+    }
+    if (plugin.pages.empty())
+        return false;
+
+    const PnpPluginPage *chosen = &plugin.pages.front();
+    if (plugin.pages.size() > 1 && parent != nullptr) {
+        wxArrayString titles;
+        for (const auto &pg : plugin.pages)
+            titles.Add(wxString::FromUTF8(pg.title + " (" + pg.name + ")"));
+        wxSingleChoiceDialog picker(parent, _L("Choose a plugin page to open:"), _L("Plugin Pages"), titles);
+        if (picker.ShowModal() != wxID_OK)
+            return false;
+        chosen = &plugin.pages[static_cast<size_t>(picker.GetSelection())];
+    }
+
+    PnpPluginPageDialog page_dlg(parent, plugin, *chosen);
+    page_dlg.ShowModal();
+    return true;
+}
+
+bool pnp_open_plugin_page_for_module(wxWindow *parent, const std::string &module_id)
+{
+    const std::vector<PnpPluginRecord> plugins =
+        pnp_discover_plugins(pnp_default_plugins_root(), {}, backend_probe());
+    for (const PnpPluginRecord &plugin : plugins) {
+        if (plugin.id != module_id)
+            continue;
+        if (plugin.pages.empty()) {
+            if (parent != nullptr)
+                wxMessageBox(wxString::FromUTF8("Module '" + module_id + "' declares no [[pages]]."),
+                             _L("Plugin Pages"), wxOK | wxICON_INFORMATION, parent);
+            return false;
+        }
+        return pnp_open_plugin_page(parent, plugin);
+    }
+    if (parent != nullptr)
+        wxMessageBox(wxString::FromUTF8("No audited plugin bundle with pages was found for module '" +
+                                        module_id + "'."),
+                     _L("Plugin Pages"), wxOK | wxICON_INFORMATION, parent);
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -842,35 +1053,19 @@ void PnpPluginDialog::on_open_page(wxCommandEvent &)
 {
     const PnpPluginRecord *p = selected_plugin();
     if (p == nullptr) {
-        wxMessageBox(_L("This module has no external plugin page bundle selected."),
-                     _L("Module & Plugin Manager"), wxOK | wxICON_INFORMATION, this);
-        return;
-    }
-    if (!p->is_runnable()) {
-        wxMessageBox(wxString::FromUTF8(
-                         "This plugin cannot be opened because its audit status is " +
-                         std::string(pnp_plugin_status_label(p->status)) + ":\n\n" +
-                         p->diagnostic),
-                     _L("Plugin Refused"), wxOK | wxICON_ERROR, this);
+        // Modules catalogued without an external bundle (e.g. integrated) may
+        // still have an installed bundle discovered separately by module id.
+        const ModuleRow *row = selected_module_row();
+        if (row != nullptr && !row->id.empty())
+            pnp_open_plugin_page_for_module(this, row->id);
+        else
+            wxMessageBox(_L("This module has no external plugin page bundle selected."),
+                         _L("Module & Plugin Manager"), wxOK | wxICON_INFORMATION, this);
         return;
     }
     if (p->pages.empty())
         return;
-
-    const PnpPluginPage *chosen = &p->pages.front();
-    if (p->pages.size() > 1) {
-        wxArrayString titles;
-        for (const auto &pg : p->pages)
-            titles.Add(wxString::FromUTF8(pg.title + " (" + pg.name + ")"));
-        wxSingleChoiceDialog picker(this, _L("Choose a plugin page to open:"), _L("Plugin Pages"),
-                                    titles);
-        if (picker.ShowModal() != wxID_OK)
-            return;
-        chosen = &p->pages[static_cast<size_t>(picker.GetSelection())];
-    }
-
-    PnpPluginPageDialog page_dlg(this, *p, *chosen);
-    page_dlg.ShowModal();
+    pnp_open_plugin_page(this, *p);
 }
 
 void PnpPluginDialog::on_refresh(wxCommandEvent &)
