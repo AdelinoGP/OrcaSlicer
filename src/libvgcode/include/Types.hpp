@@ -10,6 +10,7 @@
 #include <array>
 #include <vector>
 #include <cstdint>
+#include <string>
 
 namespace libvgcode {
 
@@ -157,6 +158,29 @@ enum class EGCodeExtrusionRole : uint8_t
 };
 
 static constexpr std::size_t GCODE_EXTRUSION_ROLES_COUNT = static_cast<std::size_t>(EGCodeExtrusionRole::COUNT);
+
+// PnpModularFrontendMap ticket 12: dynamic custom module extrusion roles occupy
+// slots 20..254 (the 20 built-in ordinals above stay untouched). The value is
+// carried in the existing uint8_t-sized EGCodeExtrusionRole enum field.
+static constexpr std::size_t GCODE_EXTRUSION_ROLES_FIRST_CUSTOM = 20;
+static constexpr std::size_t GCODE_EXTRUSION_ROLES_LAST_CUSTOM = 254;
+static constexpr std::size_t GCODE_EXTRUSION_ROLES_CAPACITY = 255;
+
+inline bool is_custom_extrusion_role_slot(EGCodeExtrusionRole role)
+{
+    const std::size_t value = static_cast<std::size_t>(role);
+    return value >= GCODE_EXTRUSION_ROLES_FIRST_CUSTOM && value <= GCODE_EXTRUSION_ROLES_LAST_CUSTOM;
+}
+
+// Display and color metadata for one dynamically assigned custom role slot.
+struct ExtrusionRoleInfo
+{
+    EGCodeExtrusionRole role{ EGCodeExtrusionRole::None };
+    std::string id;
+    std::string label;
+    Color rgb{ 128, 128, 128 };
+    std::string owner_module;
+};
 
 //
 // Option types

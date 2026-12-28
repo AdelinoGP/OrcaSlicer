@@ -46,29 +46,15 @@ struct Settings
 #endif // VGCODE_ENABLE_COG_AND_TOOL_MARKERS
 		};
 
-		std::array<bool, std::size_t(EGCodeExtrusionRole::COUNT)> extrusion_roles_visibility{
-				true, // None
-				true, // Perimeter
-				true, // ExternalPerimeter
-				true, // OverhangPerimeter
-				true, // InternalInfill
-                true, // SolidInfill
-				true, // TopSolidInfill
-				true, // Ironing
-				true, // BridgeInfill
-				true, // GapFill
-				true, // Skirt
-				true, // SupportMaterial
-				true, // SupportMaterialInterface
-				true, // WipeTower
-				true, // Custom
-		        // ORCA
-		        true, // BottomSurface
-		        true, // InternalBridgeInfill
-		        true, // Brim
-		        true, // SupportTransition
-		        true, // Mixed
-		};
+		// PnpModularFrontendMap ticket 12: built-in roles 0..19 plus dynamic
+		// custom module role slots 20..254. The canonical toggle state lives in
+		// libvgcode::ExtrusionRoleTable; this snapshot mirrors it for color-range
+		// cache invalidation.
+		std::array<bool, GCODE_EXTRUSION_ROLES_CAPACITY> extrusion_roles_visibility = []() {
+			std::array<bool, GCODE_EXTRUSION_ROLES_CAPACITY> values { };
+			values.fill(true);
+			return values;
+		}();
 };
 
 } // namespace libvgcode

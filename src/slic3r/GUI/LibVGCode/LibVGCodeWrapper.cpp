@@ -70,6 +70,10 @@ Color convert(const std::string& color_str)
 
 Slic3r::ExtrusionRole convert(EGCodeExtrusionRole role)
 {
+    // PnpModularFrontendMap ticket 12: dynamic custom role slots pass through
+    // numerically (built-in ordinals 0..19 keep their explicit mapping below).
+    if (is_custom_extrusion_role_slot(role))
+        return static_cast<Slic3r::ExtrusionRole>(static_cast<uint8_t>(role));
     switch (role)
     {
     case EGCodeExtrusionRole::None:                     { return Slic3r::ExtrusionRole::erNone; }
@@ -99,6 +103,8 @@ Slic3r::ExtrusionRole convert(EGCodeExtrusionRole role)
 
 EGCodeExtrusionRole convert(Slic3r::ExtrusionRole role)
 {
+    if (is_custom_extrusion_role(role))
+        return static_cast<EGCodeExtrusionRole>(static_cast<uint8_t>(role));
     switch (role)
     {
     case Slic3r::ExtrusionRole::erNone:                        { return EGCodeExtrusionRole::None; }
@@ -290,6 +296,19 @@ GCodeInputData convert(const Slic3r::GCodeProcessorResult& result, const std::ve
     ret.vertices.shrink_to_fit();
 
     ret.spiral_vase_mode = result.spiral_vase_mode;
+
+    // PnpModularFrontendMap ticket 12: carry declared custom module roles
+    // (slot, id, label, default RGB color, owner) into libvgcode.
+    ret.custom_roles.reserve(result.custom_roles.size());
+    for (const Slic3r::PnpCustomRoleDef& role : result.custom_roles) {
+        libvgcode::ExtrusionRoleInfo info;
+        info.role = static_cast<EGCodeExtrusionRole>(role.slot);
+        info.id = role.id;
+        info.label = role.label;
+        info.rgb = { role.rgb[0], role.rgb[1], role.rgb[2] };
+        info.owner_module = role.owner_module;
+        ret.custom_roles.push_back(std::move(info));
+    }
 
     return ret;
 }

@@ -327,7 +327,7 @@ static std::string to_string(libvgcode::EGCodeExtrusionRole role)
     case libvgcode::EGCodeExtrusionRole::Brim:                     { return _u8L("Brim"); }
     case libvgcode::EGCodeExtrusionRole::SupportTransition:        { return _u8L("Support transition"); }
     case libvgcode::EGCodeExtrusionRole::Mixed:                    { return _u8L("Mixed"); }
-    default:                                                       { return _u8L("Unknown"); }
+    default:                                                       { return libvgcode::is_custom_extrusion_role_slot(role) ? _u8L("Custom") : _u8L("Unknown"); }
     }
 }
 
@@ -369,8 +369,10 @@ void GCodeViewer::SequentialView::Marker::render_position_window(const libvgcode
         char detail_buf[1024];
         switch (view_type) {
             case libvgcode::EViewType::FeatureType:
-                if (is_extrusion)
-                    strcpy(detail_buf, to_string(vertex.role).c_str());
+                if (is_extrusion) {
+                    const std::string custom_name = viewer->get_extrusion_role_name(vertex.role);
+                    strcpy(detail_buf, custom_name.empty() ? to_string(vertex.role).c_str() : custom_name.c_str());
+                }
                 else if (vertex.type != libvgcode::EMoveType::Noop)
                     strcpy(detail_buf, to_string(vertex.type).c_str());
                 else
@@ -437,7 +439,10 @@ void GCodeViewer::SequentialView::Marker::render_position_window(const libvgcode
             };
             char buff[1024];
             add_row(_u8L("Type"), _u8L(to_string(vertex.type)));
-            add_row(_u8L("Line Type"), is_extrusion ? _u8L(to_string(vertex.role)) : NA_TXT);
+            {
+                const std::string custom_name = is_extrusion ? viewer->get_extrusion_role_name(vertex.role) : std::string();
+                add_row(_u8L("Line Type"), is_extrusion ? (custom_name.empty() ? _u8L(to_string(vertex.role)) : _u8L(custom_name)) : NA_TXT);
+            }
             if (is_extrusion) sprintf(buff, ("%.3f " + _u8L("mm")).c_str(), vertex.width); else strcpy(buff, NA_CSTR);
             add_row(_u8L("Width"), buff);
             if (is_extrusion) sprintf(buff, ("%.3f " + _u8L("mm")).c_str(), vertex.height); else strcpy(buff, NA_CSTR);
@@ -1346,18 +1351,21 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
 //     }
 // #endif // !VGCODE_ENABLE_COG_AND_TOOL_MARKERS
 
+    std::vector<libvgcode::EGCodeExtrusionRole> bbox_roles = {
+        libvgcode::EGCodeExtrusionRole::Perimeter, libvgcode::EGCodeExtrusionRole::ExternalPerimeter, libvgcode::EGCodeExtrusionRole::OverhangPerimeter,
+        libvgcode::EGCodeExtrusionRole::InternalInfill, libvgcode::EGCodeExtrusionRole::SolidInfill, libvgcode::EGCodeExtrusionRole::TopSolidInfill,
+        libvgcode::EGCodeExtrusionRole::Ironing, libvgcode::EGCodeExtrusionRole::BridgeInfill, libvgcode::EGCodeExtrusionRole::GapFill,
+        libvgcode::EGCodeExtrusionRole::Skirt, libvgcode::EGCodeExtrusionRole::SupportMaterial, libvgcode::EGCodeExtrusionRole::SupportMaterialInterface,
+        libvgcode::EGCodeExtrusionRole::WipeTower,
+        // ORCA
+        libvgcode::EGCodeExtrusionRole::BottomSurface, libvgcode::EGCodeExtrusionRole::InternalBridgeInfill, libvgcode::EGCodeExtrusionRole::Brim,
+        libvgcode::EGCodeExtrusionRole::SupportTransition, libvgcode::EGCodeExtrusionRole::Mixed
+    };
+    for (const Slic3r::PnpCustomRoleDef& custom_role : gcode_result.custom_roles)
+        bbox_roles.push_back(static_cast<libvgcode::EGCodeExtrusionRole>(custom_role.slot));
     const libvgcode::AABox bbox = wxGetApp().is_gcode_viewer() ?
         m_viewer.get_bounding_box() :
-        m_viewer.get_extrusion_bounding_box({
-            libvgcode::EGCodeExtrusionRole::Perimeter, libvgcode::EGCodeExtrusionRole::ExternalPerimeter, libvgcode::EGCodeExtrusionRole::OverhangPerimeter,
-            libvgcode::EGCodeExtrusionRole::InternalInfill, libvgcode::EGCodeExtrusionRole::SolidInfill, libvgcode::EGCodeExtrusionRole::TopSolidInfill,
-            libvgcode::EGCodeExtrusionRole::Ironing, libvgcode::EGCodeExtrusionRole::BridgeInfill, libvgcode::EGCodeExtrusionRole::GapFill,
-            libvgcode::EGCodeExtrusionRole::Skirt, libvgcode::EGCodeExtrusionRole::SupportMaterial, libvgcode::EGCodeExtrusionRole::SupportMaterialInterface,
-            libvgcode::EGCodeExtrusionRole::WipeTower,
-            // ORCA
-            libvgcode::EGCodeExtrusionRole::BottomSurface, libvgcode::EGCodeExtrusionRole::InternalBridgeInfill, libvgcode::EGCodeExtrusionRole::Brim,
-            libvgcode::EGCodeExtrusionRole::SupportTransition, libvgcode::EGCodeExtrusionRole::Mixed
-            });
+        m_viewer.get_extrusion_bounding_box(bbox_roles);
     m_paths_bounding_box = BoundingBoxf3(libvgcode::convert(bbox[0]).cast<double>(), libvgcode::convert(bbox[1]).cast<double>());
 
     if (wxGetApp().is_editor()) {
@@ -4200,9 +4208,12 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         char buffer[64];
         const std::vector<libvgcode::EGCodeExtrusionRole>& roles = m_viewer.get_extrusion_roles();
         for (libvgcode::EGCodeExtrusionRole role : roles) {
-            assert(static_cast<size_t>(role) < libvgcode::GCODE_EXTRUSION_ROLES_COUNT);
-            if (static_cast<size_t>(role) < libvgcode::GCODE_EXTRUSION_ROLES_COUNT) {
-                labels.push_back(_u8L(ExtrusionEntity::role_to_string(convert(role))));
+            assert(static_cast<size_t>(role) < libvgcode::GCODE_EXTRUSION_ROLES_CAPACITY);
+            if (static_cast<size_t>(role) < libvgcode::GCODE_EXTRUSION_ROLES_CAPACITY) {
+                std::string role_label = m_viewer.get_extrusion_role_name(role);
+                if (role_label.empty())
+                    role_label = ExtrusionEntity::role_to_string(convert(role));
+                labels.push_back(_u8L(role_label));
                 auto [time, percent] = role_time_and_percent(role);
                 times.push_back((time > 0.0f) ? short_time(get_time_dhms(time)) : "");
                 if (percent == 0) // ORCA remove % symbol from rows
@@ -4439,7 +4450,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         auto roles = m_viewer.get_extrusion_roles();
         for (size_t i = 0; i < roles.size(); ++i) {
             libvgcode::EGCodeExtrusionRole role = roles[i];
-            if (role >= libvgcode::EGCodeExtrusionRole::COUNT)
+            if (static_cast<size_t>(role) >= libvgcode::GCODE_EXTRUSION_ROLES_CAPACITY)
                 continue;
             const bool visible = m_viewer.is_extrusion_role_visible(role);
             std::vector<std::pair<std::string, float>> columns_offsets;

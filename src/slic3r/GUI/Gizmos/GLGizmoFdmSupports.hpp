@@ -100,9 +100,13 @@ private:
 
 
     GLVolume *m_support_volume = NULL;
-    // PNP fork: the interface band renders as its own volume so it can carry
-    // a distinct colour; null when the document carried no interface regions.
-    GLVolume *m_support_interface_volume = NULL;
+    // PNP fork ticket 12: generalized named overlay buckets (support body,
+    // interface, and any preview-ir 3D overlay buckets), each with its own
+    // color and visibility toggle.
+    void clear_overlay_volumes();
+    std::vector<GLVolume *>    m_overlay_volumes;
+    std::vector<std::string>   m_overlay_bucket_names;
+    std::vector<unsigned char> m_overlay_bucket_visible;
     mutable bool m_volume_ready = false;
     bool m_is_tree_support = false;
     bool m_cancel = false;

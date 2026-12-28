@@ -340,6 +340,11 @@ public:
     //
     std::vector<EGCodeExtrusionRole> get_extrusion_roles() const;
     //
+    // PnpModularFrontendMap ticket 12: declared display label for a custom
+    // extrusion role slot (empty for built-in roles and undeclared slots).
+    //
+    std::string get_extrusion_role_name(EGCodeExtrusionRole role) const;
+    //
     // Return the count of detected options.
     //
     size_t get_options_count() const;

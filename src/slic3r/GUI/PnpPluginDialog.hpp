@@ -135,6 +135,7 @@ private:
     wxButton        *m_btn_install { nullptr };
     wxButton        *m_btn_uninstall { nullptr };
     wxButton        *m_btn_open_page { nullptr };
+    wxButton        *m_btn_diagnostics { nullptr };
     wxButton        *m_btn_refresh { nullptr };
     wxButton        *m_btn_apply { nullptr };
 };

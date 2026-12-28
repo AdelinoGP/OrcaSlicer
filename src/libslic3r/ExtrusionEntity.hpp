@@ -42,6 +42,20 @@ enum ExtrusionRole : uint8_t {
     erCount
 };
 
+// PnpModularFrontendMap ticket 12: dynamic custom module roles occupy the
+// uint8_t values 20..254, leaving the 20 built-in ordinals above untouched.
+// The value encodes the slot assigned by PnpCustomRoleRegistry, so it travels
+// through GCodeProcessorResult and libvgcode without widening any struct.
+static constexpr uint8_t EXTRUSION_ROLE_BUILTIN_COUNT = 20;
+static constexpr uint8_t EXTRUSION_ROLE_CUSTOM_FIRST = 20;
+static constexpr uint8_t EXTRUSION_ROLE_CUSTOM_LAST = 254;
+
+inline bool is_custom_extrusion_role(ExtrusionRole role)
+{
+    const uint8_t value = static_cast<uint8_t>(role);
+    return value >= EXTRUSION_ROLE_CUSTOM_FIRST && value <= EXTRUSION_ROLE_CUSTOM_LAST;
+}
+
 // Special flags describing loop
 enum ExtrusionLoopRole : uint8_t {
     elrDefault=0x0,

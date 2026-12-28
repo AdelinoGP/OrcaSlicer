@@ -2516,6 +2516,7 @@ void GCodeProcessorResult::reset() {
     lock();
 
     moves.clear();
+    custom_roles.clear();
     lines_ends.clear();
     printable_area = Pointfs();
     //BBS: add bed exclude area
@@ -3514,6 +3515,7 @@ void GCodeProcessor::reset()
     m_z_offset = 0.0f;
 
     m_extrusion_role = erNone;
+    m_custom_role_registry.reset();
 
     m_filament_id = std::vector<unsigned char>(MAXIMUM_EXTRUDER_NUMBER, static_cast<unsigned char>(-1));
     m_last_filament_id = std::vector<unsigned char>(MAXIMUM_EXTRUDER_NUMBER, static_cast<unsigned char>(-1));
@@ -4129,13 +4131,51 @@ bool GCodeProcessor::get_last_position_from_gcode(const std::string &gcode_str, 
 
 void GCodeProcessor::process_tags(const std::string_view comment, bool producers_enabled)
 {
+    // PnpModularFrontendMap ticket 12: `; PNP_CUSTOM_ROLES <json>` header role
+    // table (declared names, default RGB colors and owners) for dynamic
+    // custom slots 20..254. Parsed before producer tags so the table is not
+    // skipped by any generic comment handling.
+    if (comment.find("PNP_CUSTOM_ROLES") != std::string_view::npos) {
+        std::vector<PnpCustomRoleDef> defs;
+        bool is_role_table = false;
+        std::string parse_error;
+        if (pnp_parse_custom_role_table_comment(std::string(comment), defs, &is_role_table, &parse_error)) {
+            for (const PnpCustomRoleDef& def : defs)
+                m_custom_role_registry.declare(def);
+            m_result.custom_roles = m_custom_role_registry.roles();
+            return;
+        }
+        if (is_role_table) {
+            BOOST_LOG_TRIVIAL(warning) << "GCodeProcessor: malformed PNP_CUSTOM_ROLES header: " << parse_error;
+            return;
+        }
+    }
+
     // producers tags
     if (producers_enabled && process_producers_tags(comment))
         return;
 
     // extrusion role tag
     if (boost::starts_with(comment, reserved_tag(ETags::Role))) {
-        set_extrusion_role(ExtrusionEntity::string_to_role(comment.substr(reserved_tag(ETags::Role).length())));
+        const std::string_view role_tag = comment.substr(reserved_tag(ETags::Role).length());
+        static constexpr std::string_view kCustomPrefix = "Custom:";
+        if (boost::starts_with(role_tag, kCustomPrefix)) {
+            // `;TYPE:Custom:<id>`: Layer 1 keeps module custom roles distinct
+            // from Orca's own erCustom (18) pseudo-role. Map the encoded ID to
+            // a dynamic slot (20..254), creating a deterministic fallback if
+            // the header did not declare it.
+            const std::string encoded(role_tag.substr(kCustomPrefix.size()));
+            if (const PnpCustomRoleDef* def = m_custom_role_registry.resolve_encoded(encoded)) {
+                m_result.custom_roles = m_custom_role_registry.roles();
+                set_extrusion_role(static_cast<ExtrusionRole>(def->slot));
+            } else {
+                BOOST_LOG_TRIVIAL(warning) << "GCodeProcessor: custom extrusion role table full; collapsing role '"
+                                           << pnp_decode_custom_role_id(encoded) << "' to erNone";
+                set_extrusion_role(erNone);
+            }
+        } else {
+            set_extrusion_role(ExtrusionEntity::string_to_role(role_tag));
+        }
         if (m_extrusion_role == erExternalPerimeter)
             m_seams_detector.activate(true);
         m_processing_start_custom_gcode = (m_extrusion_role == erCustom && m_g1_line_id == 0);

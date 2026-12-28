@@ -29,6 +29,11 @@ struct GCodeInputData
     // Palette for color print colors
     //
     Palette color_print_colors;
+    //
+    // PnpModularFrontendMap ticket 12: custom module extrusion-role metadata
+    // (declared labels and default RGB colors) indexed by dynamic slot 20..254.
+    //
+    std::vector<ExtrusionRoleInfo> custom_roles;
 };
 
 } // namespace libvgcode

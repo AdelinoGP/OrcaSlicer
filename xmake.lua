@@ -1386,6 +1386,10 @@ target("pnp_runtime_tests")
               "tests/pnp/test_pnp_plugins.cpp",
               "tests/pnp/test_pnp_plugin_bridge.cpp",
               "tests/pnp/test_pnp_scad_runner.cpp",
+              "tests/pnp/test_pnp_custom_roles.cpp",
+              "tests/pnp/test_pnp_libvgcode_roles.cpp",
+              "tests/pnp/test_pnp_overlays.cpp",
+              "tests/pnp/test_pnp_diagnostics.cpp",
               "tests/pnp/pnp_test_nanosvg_impl.cpp",
               "src/slic3r/GUI/PnpPluginBridge.cpp",
               "src/slic3r/GUI/PnpProgress.cpp",
@@ -1401,7 +1405,10 @@ target("pnp_runtime_tests")
               "src/slic3r/GUI/PnpConfigKeys.cpp",
               -- document half only; PnpSupportPreview.cpp (the pnp_cli runner)
               -- needs the GUI backend and is deliberately not linked here
-              "src/slic3r/GUI/PnpSupportPreviewDoc.cpp")
+              "src/slic3r/GUI/PnpSupportPreviewDoc.cpp",
+              "src/slic3r/GUI/PnpDiagnosticsCore.cpp",
+              -- pure role table used by libvgcode::ViewerImpl; no OpenGL deps
+              "src/libvgcode/src/ExtrusionRoleTable.cpp")
     add_rules("pnp.test", "pnp.conan.dlls")
     add_deps("libslic3r", "Catch2WithMain")
     add_includedirs("src", "src/slic3r/GUI", "deps_src")

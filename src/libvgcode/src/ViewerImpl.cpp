@@ -280,30 +280,6 @@ static void delete_buffers(unsigned int& id)
     }
 }
 
-static const std::array<Color, size_t(EGCodeExtrusionRole::COUNT)> DEFAULT_EXTRUSION_ROLES_COLORS = { {
-    { 230, 179, 179 }, // None
-    { 255, 230,  77 }, // Perimeter
-    { 255, 125,  56 }, // ExternalPerimeter
-    {  31,  31, 255 }, // OverhangPerimeter
-    { 176,  48,  41 }, // InternalInfill
-    { 150,  84, 204 }, // SolidInfill
-    { 240,  64,  64 }, // TopSolidInfill
-    { 255, 140, 105 }, // Ironing
-    {  77, 128, 186 }, // BridgeInfill
-    { 255, 255, 255 }, // GapFill
-    {   0, 135, 110 }, // Skirt
-    {   0, 255,   0 }, // SupportMaterial
-    {   0, 128,   0 }, // SupportMaterialInterface
-    { 179, 227, 171 }, // WipeTower
-    {  94, 209, 148 },  // Custom
-    // ORCA
-    { 102,  92, 199 }, // BottomSurface
-    {  77, 128, 186 }, // InternalBridgeInfill
-    {   0,  59, 110 }, // Brim
-    {   0,  64,   0 }, // SupportTransition
-    { 128, 128, 128 }, // Mixed
-} };
-
 static const std::array<Color, size_t(EOptionType::COUNT)> DEFAULT_OPTIONS_COLORS{ {
     {  56,  72, 155 }, // Travels
     { 255, 255,   0 }, // Wipes
@@ -728,7 +704,6 @@ size_t ViewerImpl::TextureData::get_used_gpu_memory() const
 
 ViewerImpl::ViewerImpl()
 {
-    reset_default_extrusion_roles_colors();
     reset_default_options_colors();
 }
 
@@ -997,6 +972,14 @@ void ViewerImpl::load(GCodeInputData&& gcode_data)
     m_color_print_colors = std::move(gcode_data.color_print_colors);
     m_vertices_colors.resize(m_vertices.size());
 
+    // PnpModularFrontendMap ticket 12: register custom module role metadata
+    // (declared labels + default RGB colors) before vertices are indexed.
+    m_extrusion_role_table.begin_load();
+    m_extrusion_role_table.define_all(gcode_data.custom_roles);
+    for (std::size_t slot = 0; slot < GCODE_EXTRUSION_ROLES_CAPACITY; ++slot)
+        m_settings.extrusion_roles_visibility[slot] =
+            m_extrusion_role_table.is_visible(static_cast<EGCodeExtrusionRole>(slot));
+
     m_settings.spiral_vase_mode = gcode_data.spiral_vase_mode;
 
     for (size_t i = 0; i < m_vertices.size(); ++i) {
@@ -1171,7 +1154,7 @@ void ViewerImpl::update_enabled_entities()
                 continue;
         }
         else if (v.is_extrusion()) {
-            if (!m_settings.extrusion_roles_visibility[size_t(v.role)])
+            if (!m_extrusion_role_table.is_visible(v.role))
                 continue;
         }
         else
@@ -1436,12 +1419,14 @@ void ViewerImpl::toggle_option_visibility(EOptionType type)
 
 bool ViewerImpl::is_extrusion_role_visible(EGCodeExtrusionRole role) const
 {
-    return m_settings.extrusion_roles_visibility[size_t(role)];
+    return m_extrusion_role_table.is_visible(role);
 }
 
 void ViewerImpl::toggle_extrusion_role_visibility(EGCodeExtrusionRole role)
 {
-    m_settings.extrusion_roles_visibility[size_t(role)] = ! m_settings.extrusion_roles_visibility[size_t(role)];
+    m_extrusion_role_table.toggle_visibility(role);
+    if (m_extrusion_role_table.is_valid(role))
+        m_settings.extrusion_roles_visibility[static_cast<std::size_t>(role)] = m_extrusion_role_table.is_visible(role);
     update_view_full_range();
     m_settings.update_enabled_entities = true;
     m_settings.update_colors = true;
@@ -1566,18 +1551,19 @@ void ViewerImpl::set_color_print_colors(const Palette& colors)
 
 const Color& ViewerImpl::get_extrusion_role_color(EGCodeExtrusionRole role) const
 {
-    return m_extrusion_roles_colors[size_t(role)];
+    return m_extrusion_role_table.get_color(role);
 }
 
 void ViewerImpl::set_extrusion_role_color(EGCodeExtrusionRole role, const Color& color)
 {
-    m_extrusion_roles_colors[size_t(role)] = color;
+    m_extrusion_role_table.set_color(role, color);
     m_settings.update_colors = true;
 }
 
 void ViewerImpl::reset_default_extrusion_roles_colors()
 {
-    m_extrusion_roles_colors = DEFAULT_EXTRUSION_ROLES_COLORS;
+    m_extrusion_role_table.reset_default_colors();
+    m_settings.update_colors = true;
 }
 
 const Color& ViewerImpl::get_option_color(EOptionType type) const
@@ -1663,7 +1649,7 @@ size_t ViewerImpl::get_used_cpu_memory() const
     ret += m_layers.size_in_bytes_cpu();
     ret += STDVEC_MEMSIZE(m_options, EOptionType);
     ret += m_used_extruders.size() * sizeof(std::map<uint8_t, ColorPrint>::value_type);
-    ret += sizeof(m_extrusion_roles_colors);
+    ret += sizeof(m_extrusion_role_table);
     ret += sizeof(m_options_colors);
     ret += STDVEC_MEMSIZE(m_vertices, PathVertex);
     ret += m_valid_lines_bitset.size_in_bytes_cpu();
@@ -1710,13 +1696,13 @@ size_t ViewerImpl::get_used_gpu_memory() const
     return ret;
 }
 
-static bool is_visible(const PathVertex& v, const Settings& settings)
+static bool is_visible(const PathVertex& v, const Settings& settings, const ExtrusionRoleTable& roles)
 {
     const EOptionType option_type = move_type_to_option(v.type);
     try
     {
         return (option_type == EOptionType::COUNT) ?
-            (v.type == EMoveType::Extrude) ? settings.extrusion_roles_visibility[size_t(v.role)] : false :
+            (v.type == EMoveType::Extrude) ? roles.is_visible(v.role) : false :
             settings.options_visibility[size_t(option_type)];
     }
     catch (...)
@@ -1733,7 +1719,7 @@ void ViewerImpl::update_view_full_range()
 
     auto first_it = m_vertices.begin();
     while (first_it != m_vertices.end() &&
-           (first_it->layer_id < layers_range[0] || !is_visible(*first_it, m_settings))) {
+           (first_it->layer_id < layers_range[0] || !is_visible(*first_it, m_settings, m_extrusion_role_table))) {
         ++first_it;
     }
 
@@ -1769,7 +1755,7 @@ void ViewerImpl::update_view_full_range()
             --rev_last_it;
 
         bool reduced = false;
-        while (rev_last_it != rev_first_it && !is_visible(*rev_last_it, m_settings)) {
+        while (rev_last_it != rev_first_it && !is_visible(*rev_last_it, m_settings, m_extrusion_role_table)) {
             ++rev_last_it;
             reduced = true;
         }
@@ -1795,7 +1781,7 @@ void ViewerImpl::update_view_full_range()
             const Interval& full_range = m_view_range.get_full();
             auto top_first_it = m_vertices.begin() + full_range[0];
             bool shortened = false;
-            while (top_first_it != m_vertices.end() && (top_first_it->layer_id < layers_range[1] || !is_visible(*top_first_it, m_settings))) {
+            while (top_first_it != m_vertices.end() && (top_first_it->layer_id < layers_range[1] || !is_visible(*top_first_it, m_settings, m_extrusion_role_table))) {
                 ++top_first_it;
                 shortened = true;
             }
@@ -1844,7 +1830,7 @@ void ViewerImpl::update_color_ranges()
         const PathVertex& v = m_vertices[i];
         if (v.is_extrusion()) {
             m_height_range.update(round_to_bin(v.height));
-            if (!v.is_custom_gcode() || m_settings.extrusion_roles_visibility[size_t(EGCodeExtrusionRole::Custom)]) {
+            if (!v.is_custom_gcode() || m_extrusion_role_table.is_visible(EGCodeExtrusionRole::Custom)) {
                 m_width_range.update(round_to_bin(v.width));
                 m_volumetric_rate_range.update(round_to_bin(v.volumetric_rate()));
                 m_actual_volumetric_rate_range.update(round_to_bin(v.actual_volumetric_rate()));

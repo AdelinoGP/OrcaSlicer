@@ -3,6 +3,7 @@
 #include "GUI_App.hpp"
 #include "I18N.hpp"
 #include "PnpBackend.hpp"
+#include "PnpDiagnostics.hpp"
 #include "PnpPluginBridge.hpp"
 #include "Tab.hpp"
 #include "Widgets/WebView.hpp"
@@ -595,10 +596,12 @@ PnpPluginDialog::PnpPluginDialog(wxWindow *parent)
     m_btn_install   = new wxButton(modules_page, wxID_ANY, _L("Install from Folder..."));
     m_btn_uninstall = new wxButton(modules_page, wxID_ANY, _L("Uninstall"));
     m_btn_open_page = new wxButton(modules_page, wxID_ANY, _L("Open Page..."));
+    m_btn_diagnostics = new wxButton(modules_page, wxID_ANY, _L("Diagnostics..."));
     m_btn_refresh   = new wxButton(modules_page, wxID_ANY, _L("Refresh"));
     module_btn_row->Add(m_btn_install, 0, wxRIGHT, 6);
     module_btn_row->Add(m_btn_uninstall, 0, wxRIGHT, 6);
     module_btn_row->Add(m_btn_open_page, 0, wxRIGHT, 6);
+    module_btn_row->Add(m_btn_diagnostics, 0, wxRIGHT, 6);
     module_btn_row->Add(m_btn_refresh, 0, wxRIGHT, 6);
     modules_sizer->Add(module_btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
     modules_page->SetSizer(modules_sizer);
@@ -651,6 +654,7 @@ PnpPluginDialog::PnpPluginDialog(wxWindow *parent)
     m_btn_install->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_install, this);
     m_btn_uninstall->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_uninstall, this);
     m_btn_open_page->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_open_page, this);
+    m_btn_diagnostics->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { pnp_open_diagnostics_dialog(this); });
     m_btn_refresh->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_refresh, this);
     m_btn_apply->Bind(wxEVT_BUTTON, &PnpPluginDialog::on_apply, this);
     btn_close->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { EndModal(wxID_CLOSE); });

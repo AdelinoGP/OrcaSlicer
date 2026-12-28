@@ -19,6 +19,7 @@
 #include "ViewRange.hpp"
 #include "Layers.hpp"
 #include "ExtrusionRoles.hpp"
+#include "ExtrusionRoleTable.hpp"
 
 #include <string>
 #include <optional>
@@ -139,6 +140,8 @@ public:
 
     size_t get_extrusion_roles_count() const { return m_extrusion_roles.get_roles_count(); }
     std::vector<EGCodeExtrusionRole> get_extrusion_roles() const { return m_extrusion_roles.get_roles(); }
+    const ExtrusionRoleTable& get_extrusion_role_table() const { return m_extrusion_role_table; }
+    std::string get_extrusion_role_name(EGCodeExtrusionRole role) const { return m_extrusion_role_table.get_name(role); }
     float get_extrusion_role_estimated_time(EGCodeExtrusionRole role) const { return m_extrusion_roles.get_time(role, m_settings.time_mode); }
 
     size_t get_options_count() const { return m_options.size(); }
@@ -209,6 +212,10 @@ private:
     //
     ExtrusionRoles m_extrusion_roles;
     //
+    // Dynamic role metadata/colors/visibility (built-ins 0..19 + custom 20..254)
+    //
+    ExtrusionRoleTable m_extrusion_role_table;
+    //
     // Detected options
     //
     std::vector<EOptionType> m_options;
@@ -237,9 +244,6 @@ private:
     //
     float m_wipes_radius{ DEFAULT_WIPES_RADIUS_MM };
     //
-    // Palette used to render extrusion roles
-    //
-    std::array<Color, size_t(EGCodeExtrusionRole::COUNT)> m_extrusion_roles_colors;
     //
     // Palette used to render options
     //

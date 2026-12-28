@@ -582,6 +582,10 @@ double ExtrusionLoopSloped::slope_path_length() {
 
 std::string ExtrusionEntity::role_to_string(ExtrusionRole role)
 {
+    // Dynamic custom role slots (20..254) have no compile-time enumerator;
+    // callers with viewer/custom-role metadata resolve their declared label.
+    if (is_custom_extrusion_role(role))
+        return L("Custom");
     switch (role) {
         case erNone                         : return L("Undefined");
         case erPerimeter                    : return L("Inner wall");

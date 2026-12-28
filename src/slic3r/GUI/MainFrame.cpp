@@ -46,6 +46,7 @@
 #include "PartPlate.hpp"
 #include "Preferences.hpp"
 #include "PnpPluginDialog.hpp"
+#include "PnpDiagnostics.hpp"
 #include "Widgets/ProgressDialog.hpp"
 #include "BindDialog.hpp"
 #include "../Utils/MacDarkMode.hpp"
@@ -2824,6 +2825,11 @@ wxMenu* MainFrame::generate_help_menu()
             PnpPluginDialog dlg(wxGetApp().mainframe);
             dlg.ShowModal();
         });
+
+    // PnpModularFrontendMap ticket 12: native slicer report / diagnostics UI.
+    append_menu_item(helpMenu, wxID_ANY, _L("PNP Diagnostics & Slicer Report..."),
+        _L("Inspect slicer reports, module diagnose, visual-debug bundles and preview-ir overlays"),
+        [](wxCommandEvent&) { pnp_open_diagnostics_dialog(wxGetApp().mainframe); });
 
     helpMenu->AppendSeparator();
 

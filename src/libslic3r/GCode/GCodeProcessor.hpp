@@ -7,6 +7,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/MultiNozzleUtils.hpp"
+#include "libslic3r/GCode/PnpCustomRoles.hpp"
 
 #include <cstdint>
 #include <array>
@@ -258,6 +259,11 @@ class Print;
         std::string filename;
         unsigned int id;
         std::vector<MoveVertex> moves;
+        // PnpModularFrontendMap ticket 12: custom role metadata parsed from the
+        // `; PNP_CUSTOM_ROLES <json>` header / `;TYPE:Custom:<id>` markers.
+        // Each entry's slot is the value stored in MoveVertex::extrusion_role
+        // (20..254); built-in roles 0..19 are unaffected.
+        std::vector<PnpCustomRoleDef> custom_roles;
         // Positions of ends of lines of the final G-code this->filename after TimeProcessor::post_process() finalizes the G-code.
         std::vector<size_t> lines_ends;
         Pointfs printable_area;
@@ -332,6 +338,7 @@ class Print;
             filename = other.filename;
             id = other.id;
             moves = other.moves;
+            custom_roles = other.custom_roles;
             lines_ends = other.lines_ends;
             printable_area = other.printable_area;
             bed_exclude_area = other.bed_exclude_area;
@@ -1148,6 +1155,8 @@ class Print;
 // ORCA: Add Pressure Advance visualization support
         float m_pressure_advance;
         ExtrusionRole m_extrusion_role;
+        // Registry mapping custom role IDs to dynamic slots 20..254 during parse.
+        PnpCustomRoleRegistry m_custom_role_registry;
         std::vector<int> m_filament_maps;
         std::vector<unsigned char> m_last_filament_id;
         std::vector<unsigned char> m_filament_id;

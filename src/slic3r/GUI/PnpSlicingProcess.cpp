@@ -15,6 +15,7 @@
 #include "PnpModuleCatalog.hpp"
 #include "PnpModuleLifecycle.hpp"
 #include "PnpConfigWarningsLog.hpp"
+#include "PnpDiagnostics.hpp"
 #include "NotificationManager.hpp"
 
 #include <wx/app.h>
@@ -225,6 +226,14 @@ bool PnpSlicingProcess::start()
 	SliceJob job;
 	job.plate_idx             = m_current_plate->get_index();
 	job.output_path           = m_current_plate->get_tmp_gcode_path();
+	// PnpModularFrontendMap ticket 12: always emit the HTML slicer report for
+	// the slice and remember its path for the native Diagnostics dialog.
+	{
+		boost::filesystem::path temp_root(wxStandardPaths::Get().GetTempDir().utf8_str().data());
+		job.report_path = (temp_root / (boost::format("pnp-slice-report-%1%-plate%2%.html")
+			% get_current_pid() % (job.plate_idx + 1)).str()).string();
+		pnp_set_last_slicer_report_path(job.report_path);
+	}
 	job.estimated_layer_count = this->estimate_layer_count();
 	// ADR-0002: plate-absolute Z range for the per-layer status LUT.
 	job.plate_z_max           = static_cast<float>(m_current_plate->get_objects_bounding_box().max.z());
@@ -547,6 +556,10 @@ void PnpSlicingProcess::run_pnp_cli(const SliceJob &job)
 	for (const auto &plugin_dir : pnp_active_installed_plugin_dirs(pnp_default_plugins_root())) {
 		args.push_back("--module-dir");
 		args.push_back(plugin_dir.string());
+	}
+	if (!job.report_path.empty()) {
+		args.push_back("--report");
+		args.push_back(job.report_path);
 	}
 	// F14: pass the single rendered source PNG; pnp resizes/transcodes it per
 	// the `thumbnails` config key. Empty path = no thumbnail for this slice.

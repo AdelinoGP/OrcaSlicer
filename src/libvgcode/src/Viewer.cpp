@@ -302,6 +302,11 @@ std::vector<EGCodeExtrusionRole> Viewer::get_extrusion_roles() const
     return m_impl->get_extrusion_roles();
 }
 
+std::string Viewer::get_extrusion_role_name(EGCodeExtrusionRole role) const
+{
+    return m_impl->get_extrusion_role_name(role);
+}
+
 size_t Viewer::get_options_count() const
 {
     return m_impl->get_options_count();

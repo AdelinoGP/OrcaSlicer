@@ -159,6 +159,7 @@ private:
 		boost::filesystem::path input_dir;    // per-slice temp subdir (model + thumbnail)
 		boost::filesystem::path model_path;   // exported plate 3MF (translated config in its sidecar)
 		std::string             output_path;  // PartPlate::get_tmp_gcode_path()
+		std::string             report_path;  // PnpModularFrontendMap ticket 12: HTML slicer report (`--report`)
 		boost::filesystem::path thumbnail_path; // F14: PNG rendered on the UI thread; empty = no thumbnail
 		int                     plate_idx { -1 };
 		int                     estimated_layer_count { 1 };

@@ -41,6 +41,7 @@ GLGizmoFdmSupports::GLGizmoFdmSupports(GLCanvas3D& parent, const std::string& ic
 
 void GLGizmoFdmSupports::on_shutdown()
 {
+    clear_overlay_volumes();
     //BBS
     //wait the thread
     if (m_thread.joinable()) {
@@ -144,8 +145,8 @@ void GLGizmoFdmSupports::render_painter_gizmo()
     glsafe(::glEnable(GL_DEPTH_TEST));
 
     render_triangles(selection);
-    //BBS: draw support volumes
-    if (m_volume_ready && (m_support_volume || m_support_interface_volume) && (m_edit_state != state_generating))
+    //BBS: draw support volumes (generalized named overlay buckets)
+    if (m_volume_ready && !m_overlay_volumes.empty() && (m_edit_state != state_generating))
     {
         // PNP fork: render_triangles() stops mm_gouraud on exit, and
         // GLVolume::render() bails out when no program is current — the
@@ -182,9 +183,12 @@ void GLGizmoFdmSupports::render_painter_gizmo()
                 volume->render();
             };
             // Colours are set at consume time: body by family, interface band
-            // constant.
-            render_volume(m_support_volume);
-            render_volume(m_support_interface_volume);
+            // constant, module overlays by their declared RGB.
+            for (size_t i = 0; i < m_overlay_volumes.size(); ++i) {
+                if (i < m_overlay_bucket_visible.size() && m_overlay_bucket_visible[i] == 0)
+                    continue;
+                render_volume(m_overlay_volumes[i]);
+            }
             shader->stop_using();
         }
     }
@@ -538,6 +542,23 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
         ImGui::SameLine();
         m_imgui->text(_L("(painting changed; preview is out of date)"));
     }
+    // PnpModularFrontendMap ticket 12: per-bucket overlay visibility toggles.
+    if (!m_overlay_volumes.empty()) {
+        ImGui::Separator();
+        m_imgui->text(_L("Overlay buckets"));
+        for (size_t i = 0; i < m_overlay_volumes.size(); ++i) {
+            bool visible = (i >= m_overlay_bucket_visible.size()) || m_overlay_bucket_visible[i] != 0;
+            const std::string label = (i < m_overlay_bucket_names.size() && !m_overlay_bucket_names[i].empty())
+                                          ? m_overlay_bucket_names[i]
+                                          : ("bucket " + std::to_string(i));
+            if (ImGui::Checkbox(label.c_str(), &visible)) {
+                if (i >= m_overlay_bucket_visible.size())
+                    m_overlay_bucket_visible.resize(m_overlay_volumes.size(), 1);
+                m_overlay_bucket_visible[i] = visible ? 1 : 0;
+                m_parent.set_as_dirty();
+            }
+        }
+    }
 
     ImGui::SameLine();
     GLGizmoUtils::begin_right_aligned_buttons({_L("Done")});
@@ -804,7 +825,7 @@ void GLGizmoFdmSupports::invalid_support_volumes(bool invalid_step)
 
 bool GLGizmoFdmSupports::need_regenerate_support_volumes()
 {
-    if (!m_support_volume && !m_support_interface_volume)
+    if (m_overlay_volumes.empty())
         return true;
 
     const ModelObject* mo = m_c->selection_info()->model_object();
@@ -860,12 +881,21 @@ void GLGizmoFdmSupports::update_support_volumes()
     // prepass — so this only records that the overlay on screen is now stale.
     // request_support_preview() is what spawns the worker.
     std::unique_lock<std::mutex> lck(m_mutex);
-    m_preview_stale = (m_support_volume != nullptr || m_support_interface_volume != nullptr);
+    m_preview_stale = !m_overlay_volumes.empty();
     m_volume_ready  = true;
     m_volume_valid  = true;
     m_edit_state    = state_ready;
     lck.unlock();
     return;
+}
+
+void GLGizmoFdmSupports::clear_overlay_volumes()
+{
+    for (GLVolume *volume : m_overlay_volumes)
+        delete volume;
+    m_overlay_volumes.clear();
+    m_overlay_bucket_names.clear();
+    m_overlay_bucket_visible.clear();
 }
 
 // PNP fork: export this plate and its config on the UI thread (the exporter
@@ -982,14 +1012,7 @@ void GLGizmoFdmSupports::consume_support_preview()
         return;
     }
 
-    if (m_support_volume) {
-        delete m_support_volume;
-        m_support_volume = nullptr;
-    }
-    if (m_support_interface_volume) {
-        delete m_support_interface_volume;
-        m_support_interface_volume = nullptr;
-    }
+    clear_overlay_volumes();
     m_preview_stale = false;
 
     // A run that legitimately finds nothing to support leaves no overlay; say
@@ -1011,16 +1034,46 @@ void GLGizmoFdmSupports::consume_support_preview()
     // Body colour follows the selected family (tree green, traditional blue);
     // the interface band is a constant orange so it reads as one concept
     // across families.
-    if (!meshes.body.empty()) {
-        const bool tree = (m_preview_family == PnpSupportFamily::Tree);
-        m_support_volume = new GLVolume(0.f, tree ? 0.7f : 0.5f, tree ? 0.f : 0.8f, 0.7f);
-        m_support_volume->force_native_color = true;
-        m_support_volume->model.init_from(meshes.body);
+    // Build one GLVolume per named overlay bucket. Support body keeps the
+    // family tint; interface keeps its constant orange; module overlay
+    // buckets use their declared preview-ir RGB color. Fall back to the
+    // legacy body/interface meshes when a caller populated only those.
+    std::vector<PnpOverlayMeshBucket> buckets = meshes.buckets;
+    if (buckets.empty()) {
+        if (!meshes.body.empty()) {
+            PnpOverlayMeshBucket b;
+            b.name = "support-body";
+            b.rgb = { 0, 255, 0 };
+            b.mesh = meshes.body;
+            buckets.push_back(std::move(b));
+        }
+        if (!meshes.interface_mesh.empty()) {
+            PnpOverlayMeshBucket b;
+            b.name = "support-interface";
+            b.rgb = { 230, 128, 0 };
+            b.mesh = meshes.interface_mesh;
+            buckets.push_back(std::move(b));
+        }
     }
-    if (!meshes.interface_mesh.empty()) {
-        m_support_interface_volume = new GLVolume(0.9f, 0.5f, 0.f, 0.8f);
-        m_support_interface_volume->force_native_color = true;
-        m_support_interface_volume->model.init_from(meshes.interface_mesh);
+    for (PnpOverlayMeshBucket &bucket : buckets) {
+        if (bucket.mesh.empty())
+            continue;
+        float r = bucket.rgb[0] / 255.f;
+        float g = bucket.rgb[1] / 255.f;
+        float b = bucket.rgb[2] / 255.f;
+        float a = 0.7f;
+        if (bucket.name == "support-body") {
+            const bool tree = (m_preview_family == PnpSupportFamily::Tree);
+            r = 0.f; g = tree ? 0.7f : 0.5f; b = tree ? 0.f : 0.8f; a = 0.7f;
+        } else if (bucket.name == "support-interface") {
+            r = 0.9f; g = 0.5f; b = 0.f; a = 0.8f;
+        }
+        GLVolume *volume = new GLVolume(r, g, b, a);
+        volume->force_native_color = true;
+        volume->model.init_from(bucket.mesh);
+        m_overlay_volumes.push_back(volume);
+        m_overlay_bucket_names.push_back(bucket.name);
+        m_overlay_bucket_visible.push_back(bucket.visible ? 1 : 0);
     }
 
     // Record the facet timestamps this overlay was built from, so
