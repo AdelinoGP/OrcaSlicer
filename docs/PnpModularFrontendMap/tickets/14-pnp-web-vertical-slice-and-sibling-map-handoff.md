@@ -1,6 +1,6 @@
 ---
 title: pnp-web proving-ground vertical slice and sibling Wayfinder map handoff
-status: open
+status: closed
 type: prototype
 assignee:
 blocked-by: [05, 06, 07, 13]
